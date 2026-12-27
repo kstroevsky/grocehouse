@@ -62,9 +62,11 @@ test("package root preserves every runtime schema export", () => {
     "externalProductImportRequestSchema",
     "externalProductSearchRequestSchema",
     "fixtureReceiptIdSchema",
+    "globalGtin",
     "isKilogramCalculation",
     "isPieceContinuation",
     "linkStocktakeFoundItemRequestSchema",
+    "manualProductFieldCommandSchema",
     "manualProductFieldRequestSchema",
     "minimumStockRuleRequestSchema",
     "moneySchema",
@@ -83,6 +85,7 @@ test("package root preserves every runtime schema export", () => {
     "priceBasisSchema",
     "printedLabelCommandSchema",
     "productConversionEdgeRequestSchema",
+    "productNutritionSchema",
     "productUnitPreferencesRequestSchema",
     "quantitySchema",
     "readAndroidItemPairs",
@@ -146,7 +149,7 @@ test("package root preserves every runtime schema export", () => {
     "usdaMapRequestSchema",
     "usdaSearchRequestSchema",
   ]);
-  const { readAndroidSavings, requiresTaggedEuroColumn, readAndroidItemPairs, readAndroidPaymentEvidence, requiresTotalLayout, readAndroidReceiptTotal, isKilogramCalculation, readKilogramRows, isPieceContinuation, reconstructAndroidPriceColumn, normalizeNativeReceiptOcr, normalizeGtin, parsePreparationCommand, parseShoppingCommand, canonicalNormalizedReceiptOcrJson, ...schemas } = contracts;
+  const { readAndroidSavings, requiresTaggedEuroColumn, readAndroidItemPairs, readAndroidPaymentEvidence, requiresTotalLayout, readAndroidReceiptTotal, isKilogramCalculation, readKilogramRows, isPieceContinuation, reconstructAndroidPriceColumn, normalizeNativeReceiptOcr, normalizeGtin, globalGtin, parsePreparationCommand, parseShoppingCommand, canonicalNormalizedReceiptOcrJson, ...schemas } = contracts;
   assert.equal(typeof requiresTaggedEuroColumn, "function");
   assert.equal(typeof readAndroidItemPairs, "function");
   assert.equal(typeof readAndroidPaymentEvidence, "function");
@@ -159,6 +162,7 @@ test("package root preserves every runtime schema export", () => {
   assert.equal(typeof reconstructAndroidPriceColumn, "function");
   assert.equal(typeof normalizeNativeReceiptOcr, "function");
   assert.equal(typeof normalizeGtin, "function");
+  assert.equal(typeof globalGtin, "function");
   assert.equal(typeof canonicalNormalizedReceiptOcrJson, "function");
   assert.equal(typeof parsePreparationCommand, "function");
   assert.equal(typeof parseShoppingCommand, "function");

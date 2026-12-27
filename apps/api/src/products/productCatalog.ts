@@ -1,10 +1,17 @@
 import { createHash } from "node:crypto";
 import type { Database, DatabaseSession } from "../db/client.js";
-import { householdScopedId } from "../household/accessContext.js";
+import { manualFieldRevision } from "./manualProductFields.js";
+import { catalogChanges, resolveLabelEvidence } from "./catalogEvidence.js";
+import { resolveNutrition } from "./nutritionEvidence.js";
+import { staleProductEvidenceSql, visibleProductEvidenceSql, type EffectiveEnrichmentFieldRow } from "./effectiveEnrichment.js";
+import { householdScopedId, type AccessContext } from "../household/accessContext.js";
 import {
+  labelText,
   lookupOpenFoodFactsProduct,
-  normalizeGtin,
-  type ExactWebProductSource,
+  globalGtin,
+  ProductIdentityError,
+  sameTradeItem,
+  usablePrice,
   type OpenFoodFactsProduct,
   type OpenPriceObservation,
 } from "./productData.js";
@@ -154,9 +161,9 @@ export async function writeLookupCache(
   status: "found" | "not_found",
   response: unknown,
   ttlMs: number,
+  fetchedAt = new Date(),
 ): Promise<void> {
   if (!Number.isFinite(ttlMs) || ttlMs <= 0) throw new Error("Lookup cache TTL must be positive.");
-  const fetchedAt = new Date();
   await db.query(
     `INSERT INTO external_lookup_cache(provider, lookup_key, result_status, response_json, fetched_at, expires_at)
      VALUES($1,$2,$3,$4::jsonb,$5,$6)
@@ -164,69 +171,76 @@ export async function writeLookupCache(
      DO UPDATE SET result_status=EXCLUDED.result_status,
                    response_json=EXCLUDED.response_json,
                    fetched_at=EXCLUDED.fetched_at,
-                   expires_at=EXCLUDED.expires_at`,
+                   expires_at=EXCLUDED.expires_at
+     WHERE external_lookup_cache.fetched_at <= EXCLUDED.fetched_at`,
     [provider, lookupKey, status, JSON.stringify(response), fetchedAt.toISOString(), new Date(fetchedAt.getTime() + ttlMs).toISOString()],
   );
 }
 
 export async function persistOpenFoodFactsProduct(
   tx: DatabaseSession,
-  product: OpenFoodFactsProduct,
+  candidate: OpenFoodFactsProduct,
+  fetchedAt = new Date().toISOString(),
 ): Promise<PersistedProduct> {
-  const existing = await tx.query<ProductRow>(
-    `SELECT id, kind, display_name, barcode FROM products WHERE barcode=$1 LIMIT 1`,
-    [product.barcode],
-  );
-  let row = existing.rows[0];
-
-  if (!row) {
-    const id = `gtin:${product.barcode}`;
-    const byId = await tx.query<ProductRow>(
-      `SELECT id, kind, display_name, barcode FROM products WHERE id=$1 LIMIT 1`,
-      [id],
+  const barcode = globalGtin(candidate.barcode);
+  const product = { ...candidate, barcode };
+  const id = `gtin:${barcode}`;
+  // Legacy catalog rows may use the equivalent longer representation. Never
+  // select a private row or guess which of two existing histories should win.
+  async function findExisting() {
+    const { rows } = await tx.query<ProductRow & { owner_household_id: string | null }>(
+      `SELECT id, kind, display_name, barcode, owner_household_id FROM products
+        WHERE product_global_gtin(barcode)=$1 OR id=$2 ORDER BY id FOR UPDATE`,
+      [barcode.padStart(14, "0"), id],
     );
-    if (byId.rows[0]) {
-      if (byId.rows[0].barcode && byId.rows[0].barcode !== product.barcode) {
-        throw new Error(`Product ID ${id} is already bound to another barcode.`);
-      }
-      const updated = await tx.query<ProductRow>(
-        `UPDATE products SET barcode=$2 WHERE id=$1 AND barcode IS NULL
-         RETURNING id, kind, display_name, barcode`,
-        [id, product.barcode],
-      );
-      row = updated.rows[0] ?? byId.rows[0];
-    } else {
-      const inserted = await tx.query<ProductRow>(
-        `INSERT INTO products(id, kind, display_name, barcode)
-         VALUES($1,'packaged',$2,$3)
-         ON CONFLICT (barcode) WHERE barcode IS NOT NULL DO NOTHING
-         RETURNING id, kind, display_name, barcode`,
-        [id, product.displayName, product.barcode],
-      );
-      row = inserted.rows[0];
+    const row = rows[0];
+    if (rows.length > 1 || row?.owner_household_id || (row && row.kind !== "packaged")
+      || (row?.barcode && !sameTradeItem(row.barcode, barcode))) {
+      throw apiError(409, "Conflicting catalog identity. Choose a product manually.");
     }
+    return row;
   }
-
+  let row = await findExisting();
   if (!row) {
-    const recovered = await tx.query<ProductRow>(
-      `SELECT id, kind, display_name, barcode FROM products WHERE barcode=$1 LIMIT 1`,
-      [product.barcode],
+    await tx.query(
+      `INSERT INTO products(id, kind, display_name, barcode) VALUES($1,'packaged',$2,$3)
+       ON CONFLICT DO NOTHING`, [id, product.displayName, barcode],
     );
-    row = recovered.rows[0];
+    row = await findExisting();
   }
-  if (!row) throw new Error(`Could not persist product barcode ${product.barcode}`);
-  if (row.barcode !== product.barcode) throw new Error(`Product ${row.id} is not bound to barcode ${product.barcode}.`);
-
-  const fetchedAt = new Date().toISOString();
+  if (!row) throw new Error("Unable to resolve catalog identity");
+  if (!row.barcode) {
+    await tx.query("UPDATE products SET barcode=$2 WHERE id=$1", [row.id, barcode]);
+    row.barcode = barcode;
+  }
+  // The field primary key contains the existing product ID. Keep its original
+  // provider key too, even when this lookup used an equivalent shorter code.
+  const providerKey = row.barcode;
+  const previous = await tx.query<{ fetched_at: Date | string | null; modified: string | null; facts: Record<string, unknown> | null }>(
+    `SELECT max(fetched_at) AS fetched_at, jsonb_object_agg(field_name, value_json) AS facts,
+            max(value_json #>> '{}') FILTER (WHERE field_name='provider_last_modified') AS modified
+       FROM enrichment_fields WHERE product_id=$1 AND provider='openfoodfacts'
+        AND provider_record_id=$2 AND household_id IS NULL AND NOT user_override`, [row.id, providerKey]);
+  const last = previous.rows[0];
+  if (last && ((last.fetched_at && new Date(last.fetched_at).getTime() > Date.parse(fetchedAt))
+    || (last.modified && product.lastModified && Date.parse(last.modified) > Date.parse(product.lastModified)))) {
+    return { id: row.id, kind: row.kind, displayName: row.display_name, barcode: row.barcode };
+  }
+  const changes = catalogChanges(last?.facts ?? {}, product);
   const fields: Array<{ name: string; value: unknown }> = [
+    { name: "last_catalog_change", value: changes.length ? changes : undefined },
     { name: "product_name", value: product.displayName },
-    { name: "barcode", value: product.barcode },
+    { name: "barcode", value: providerKey },
     { name: "brand", value: product.brand },
     { name: "market_tags", value: product.marketTags },
     { name: "quantity_text", value: product.quantityText },
     { name: "package_quantity", value: product.packageQuantity },
     { name: "ingredients", value: product.ingredients },
-    { name: "allergens", value: product.allergens },
+    { name: "ingredient_language", value: product.ingredientLanguage },
+    { name: "traces", value: product.traces },
+    { name: "trace_tags", value: product.traceTags },
+    { name: "label_claims", value: product.labelClaims },
+    { name: "allergens", value: labelText(product.allergens) },
     { name: "allergen_tags", value: product.allergenTags },
     { name: "nutriments", value: product.nutriments },
     { name: "image_url", value: product.imageUrl },
@@ -245,8 +259,8 @@ export async function persistOpenFoodFactsProduct(
        ON CONFLICT(product_id, field_name, provider, provider_record_id)
        DO UPDATE SET value_json=EXCLUDED.value_json,
                      fetched_at=EXCLUDED.fetched_at
-       WHERE enrichment_fields.user_override=false`,
-      [`enrichment:off:${row.id}:${field.name}`, row.id, field.name, JSON.stringify(field.value), product.barcode, fetchedAt],
+       WHERE enrichment_fields.user_override=false AND enrichment_fields.fetched_at <= EXCLUDED.fetched_at`,
+      [`enrichment:off:${row.id}:${field.name}`, row.id, field.name, JSON.stringify(field.value), providerKey, fetchedAt],
     );
   }
 
@@ -260,20 +274,24 @@ export async function persistOpenFoodFactsProduct(
 
 export async function persistProductEnrichmentField(
   db: DatabaseSession,
+  householdId: string,
   productId: string,
   field: ProductEnrichmentFieldInput,
 ): Promise<void> {
+  if (field.provider !== "stocktake_label") throw apiError(422, "Only stocktake label evidence can be saved here.");
   await db.query(
     `INSERT INTO enrichment_fields
-      (id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override)
-     VALUES($1,$2,$3,$4::jsonb,$5,$6,$7,$8,false)
+      (id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override, household_id)
+     SELECT $1,p.id,$3,$4::jsonb,$5,$6,$7,$8,false,$9 FROM products p
+      WHERE p.id=$2 AND (p.owner_household_id IS NULL OR p.owner_household_id=$9)
      ON CONFLICT(product_id, field_name, provider, provider_record_id)
      DO UPDATE SET value_json=EXCLUDED.value_json,
                    fetched_at=EXCLUDED.fetched_at,
                    confidence=EXCLUDED.confidence
-     WHERE enrichment_fields.user_override=false`,
+     WHERE enrichment_fields.user_override=false AND enrichment_fields.household_id=EXCLUDED.household_id
+       AND enrichment_fields.fetched_at <= EXCLUDED.fetched_at`,
     [
-      `enrichment:${field.provider}:${productId}:${field.fieldName}:${field.providerRecordId}`,
+      householdScopedId("enrichment:label", householdId, `${productId}:${field.fieldName}:${field.providerRecordId}`),
       productId,
       field.fieldName,
       JSON.stringify(field.value),
@@ -281,74 +299,48 @@ export async function persistProductEnrichmentField(
       field.providerRecordId,
       field.fetchedAt,
       field.confidence ?? null,
-    ],
-  );
-}
-
-export async function persistExactWebProductSources(
-  tx: DatabaseSession,
-  productId: string,
-  sources: ExactWebProductSource[],
-  fetchedAt = new Date().toISOString(),
-): Promise<number> {
-  let fieldsPersisted = 0;
-  for (const source of sources) {
-    const fields: ProductEnrichmentFieldInput[] = [
-      ...source.facts.map((fact) => ({
-        fieldName: fact.fieldName,
-        value: fact.value,
-        provider: "keenable",
-        providerRecordId: source.url,
-        fetchedAt,
-      })),
-      {
-        fieldName: "source_url",
-        value: source.url,
-        provider: "keenable",
-        providerRecordId: source.url,
-        fetchedAt,
-      },
-      ...(source.sourceDate ? [{
-        fieldName: "source_date",
-        value: source.sourceDate,
-        provider: "keenable",
-        providerRecordId: source.url,
-        fetchedAt,
-      }] : []),
-    ];
-    for (const field of fields) {
-      await persistProductEnrichmentField(tx, productId, field);
-      fieldsPersisted += 1;
-    }
-  }
-  return fieldsPersisted;
-}
-
-export async function persistHouseholdProductOverride(
-  db: DatabaseSession,
-  householdId: string,
-  productId: string,
-  fieldName: string,
-  value: unknown,
-): Promise<void> {
-  await db.query(
-    `INSERT INTO enrichment_fields
-      (id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override, household_id)
-     VALUES($1,$2,$3,$4::jsonb,'manual',$5,now(),NULL,true,$5)
-     ON CONFLICT(product_id, field_name, provider, provider_record_id)
-     DO UPDATE SET value_json=EXCLUDED.value_json,
-                   fetched_at=EXCLUDED.fetched_at,
-                   confidence=NULL,
-                   user_override=true,
-                   household_id=EXCLUDED.household_id`,
-    [
-      `enrichment:manual:${householdId}:${productId}:${fieldName}`,
-      productId,
-      fieldName,
-      JSON.stringify(value),
       householdId,
     ],
   );
+}
+
+// Only share public provider reads within the same database lifetime.
+// Every caller still authorizes and commits its own selection.
+const pendingLookups = new WeakMap<Database, Map<string, ReturnType<typeof readCatalogCandidate>>>();
+
+export async function fetchCatalogCandidate(db: Database, rawBarcode: string) {
+  const barcode = globalGtin(rawBarcode);
+  let pending = pendingLookups.get(db);
+  if (!pending) {
+    pending = new Map();
+    pendingLookups.set(db, pending);
+  }
+  const existing = pending.get(barcode);
+  if (existing) return existing;
+  const lookup = readCatalogCandidate(db, barcode);
+  pending.set(barcode, lookup);
+  try {
+    return await lookup;
+  } finally {
+    pending.delete(barcode);
+  }
+}
+
+async function readCatalogCandidate(db: Database, barcode: string) {
+  const provider = "openfoodfacts_exact_v6";
+  const cached = await readLookupCache<OpenFoodFactsProduct | null>(db, provider, barcode);
+  if (cached) {
+    const product = cached.status === "found" ? cached.response : null;
+    if (cached.status === "found" && (!product || !sameTradeItem(product.barcode, barcode))) {
+      throw new ProductIdentityError("Cached product identity is unusable");
+    }
+    return { barcode, product, cacheHit: true, fetchedAt: cached.fetchedAt };
+  }
+  const product = await lookupOpenFoodFactsProduct(barcode);
+  const fetchedAt = new Date().toISOString();
+  await writeLookupCache(db, provider, barcode, product ? "found" : "not_found", product,
+    product ? OPEN_FOOD_FACTS_FOUND_LOOKUP_TTL_MS : OPEN_FOOD_FACTS_NOT_FOUND_LOOKUP_TTL_MS, new Date(fetchedAt));
+  return { barcode, product, cacheHit: false, fetchedAt };
 }
 
 export async function lookupExactOpenFoodFactsProduct(
@@ -360,50 +352,13 @@ export async function lookupExactOpenFoodFactsProduct(
   persistedProduct?: PersistedProduct;
   cacheHit: boolean;
 }> {
-  const barcode = normalizeGtin(rawBarcode);
-  const cached = await readLookupCache<OpenFoodFactsProduct | null>(db, "openfoodfacts", barcode);
-  if (cached?.status === "not_found") {
-    return { barcode, product: null, cacheHit: true };
+  const { barcode, product, cacheHit, fetchedAt } = await fetchCatalogCandidate(db, rawBarcode);
+  if (!product) return { barcode, product, cacheHit };
+  if (product.marketTags?.length && !product.marketTags.includes("en:germany")) {
+    throw new ProductIdentityError("German market unconfirmed. Verify the package and select a product manually.");
   }
-
-  const product = cached?.status === "found"
-    ? cached.response
-    : await lookupOpenFoodFactsProduct(barcode);
-  if (!product) {
-    if (!cached) {
-      await writeLookupCache(
-        db,
-        "openfoodfacts",
-        barcode,
-        "not_found",
-        null,
-        OPEN_FOOD_FACTS_NOT_FOUND_LOOKUP_TTL_MS,
-      );
-    }
-    return { barcode, product: null, cacheHit: Boolean(cached) };
-  }
-
-  const persistedProduct = await db.transaction(async (tx) => {
-    const persisted = await persistOpenFoodFactsProduct(tx, product);
-    if (!cached) {
-      await writeLookupCache(
-        tx,
-        "openfoodfacts",
-        barcode,
-        "found",
-        product,
-        OPEN_FOOD_FACTS_FOUND_LOOKUP_TTL_MS,
-      );
-    }
-    return persisted;
-  });
-
-  return {
-    barcode,
-    product,
-    persistedProduct,
-    cacheHit: Boolean(cached),
-  };
+  const persistedProduct = await db.transaction(tx => persistOpenFoodFactsProduct(tx, product, fetchedAt));
+  return { barcode, product, persistedProduct, cacheHit };
 }
 
 export async function persistOpenFoodFactsProducts(
@@ -427,16 +382,20 @@ export async function persistOpenPrices(
   observations: OpenPriceObservation[],
 ): Promise<void> {
   const fetchedAt = new Date().toISOString();
+  const result = await db.query<{ barcode: string | null }>(
+    "SELECT barcode FROM products WHERE id=$1 AND kind='packaged' AND owner_household_id IS NULL", [productId],
+  );
+  const stored = result.rows[0]?.barcode;
+  if (!stored || !sameTradeItem(stored, barcode)) return;
   for (const observation of observations) {
-    if (observation.productCode && observation.productCode !== barcode) continue;
+    if (!usablePrice(observation, barcode)) continue;
     await db.query(
       `INSERT INTO public_price_observations
         (id, provider, provider_record_id, product_id, product_code, price, currency,
          observed_on, price_per, receipt_quantity, store_name, location_json, proof_json, fetched_at)
        VALUES($1,'open_prices',$2,$3,$4,$5,$6,$7,$8,$9,$10,$11::jsonb,$12::jsonb,$13)
        ON CONFLICT(provider, provider_record_id)
-       DO UPDATE SET product_id=EXCLUDED.product_id,
-                     price=EXCLUDED.price,
+       DO UPDATE SET price=EXCLUDED.price,
                      currency=EXCLUDED.currency,
                      observed_on=EXCLUDED.observed_on,
                      price_per=EXCLUDED.price_per,
@@ -444,33 +403,49 @@ export async function persistOpenPrices(
                      store_name=EXCLUDED.store_name,
                      location_json=EXCLUDED.location_json,
                      proof_json=EXCLUDED.proof_json,
-                     fetched_at=EXCLUDED.fetched_at`,
+                     fetched_at=EXCLUDED.fetched_at
+       WHERE public_price_observations.product_id=EXCLUDED.product_id
+         AND public_price_observations.product_code=EXCLUDED.product_code`,
       [
         `open-price:${observation.id}`,
         observation.id,
         productId,
-        observation.productCode ?? barcode,
+        stored,
         observation.price,
         observation.currency,
         observation.date ?? null,
         observation.pricePer ?? null,
         observation.receiptQuantity ?? null,
         observation.storeName ?? null,
-        observation.location ? JSON.stringify(observation.location) : null,
-        observation.proof ? JSON.stringify(observation.proof) : null,
+        observation.storeName ? JSON.stringify({ osm_name: observation.storeName }) : null,
+        typeof observation.proof?.id === "string" || typeof observation.proof?.id === "number"
+          ? JSON.stringify({ id: observation.proof.id }) : null,
         fetchedAt,
       ],
     );
   }
 }
 
+export async function usdaReferenceRevision(db: DatabaseSession, householdId: string, productId: string) {
+  const result = await db.query<{ revision: string }>(
+    `SELECT provider_record_id || ':' || extract(epoch FROM fetched_at)::text AS revision
+       FROM enrichment_fields
+      WHERE household_id=$1 AND product_id=$2 AND provider='usda_fooddata_central' AND field_name='usda_fdc_id'`,
+    [householdId, productId],
+  );
+  return result.rows[0]?.revision ?? null;
+}
+
 export async function persistUsdaFoodMapping(
   db: Database,
+  { householdId, memberId }: AccessContext,
   productId: string,
   fdcId: number,
   food: Record<string, unknown>,
+  fetchedAt: string,
+  expectedRevision: string | null,
 ): Promise<void> {
-  const fetchedAt = new Date().toISOString();
+  if (food.fdcId !== fdcId) throw apiError(502, "USDA returned a different food identifier.");
   const nutrients = Array.isArray(food.foodNutrients)
     ? food.foodNutrients.flatMap((entry) => {
       if (typeof entry !== "object" || entry === null) return [];
@@ -496,16 +471,27 @@ export async function persistUsdaFoodMapping(
     { name: "usda_nutrients", value: nutrients },
   ];
   await db.transaction(async (tx) => {
+    const product = await tx.query(
+      `SELECT p.id FROM products p JOIN household_memberships m ON m.household_id=$2 AND m.member_id=$3
+        WHERE p.id=$1 AND p.kind='generic' AND (p.owner_household_id IS NULL OR p.owner_household_id=$2)
+        FOR UPDATE OF p FOR SHARE OF m`, [productId, householdId, memberId]);
+    if (!product.rows.length) throw apiError(404, "Generic product is no longer available.");
+    if (await usdaReferenceRevision(tx, householdId, productId) !== expectedRevision) {
+      throw apiError(409, "The household reference changed during lookup. Review it before selecting again.");
+    }
+    // Replace this household's entire reference. A different food may omit fields.
+    await tx.query(
+      `DELETE FROM enrichment_fields WHERE product_id=$1 AND household_id=$2
+        AND provider='usda_fooddata_central' AND NOT user_override`, [productId, householdId]);
+    const record = householdScopedId("fdc", householdId, String(fdcId));
     for (const field of fields) {
       if (field.value === undefined || field.value === null) continue;
       await tx.query(
         `INSERT INTO enrichment_fields
-          (id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override)
-         VALUES($1,$2,$3,$4::jsonb,'usda_fooddata_central',$5,$6,NULL,false)
-         ON CONFLICT(product_id, field_name, provider, provider_record_id)
-         DO UPDATE SET value_json=EXCLUDED.value_json, fetched_at=EXCLUDED.fetched_at
-         WHERE enrichment_fields.user_override=false`,
-        [`enrichment:usda:${productId}:${field.name}`, productId, field.name, JSON.stringify(field.value), String(fdcId), fetchedAt],
+          (id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, household_id)
+         VALUES($1,$2,$3,$4::jsonb,'usda_fooddata_central',$5,$6,$7)`,
+        [householdScopedId("enrichment:usda:reference", householdId, `${productId}:${field.name}`),
+          productId, field.name, JSON.stringify(field.value), record, fetchedAt, householdId],
       );
     }
   });
@@ -513,28 +499,20 @@ export async function persistUsdaFoodMapping(
 
 export async function loadProductDetail(db: DatabaseSession, householdId: string, productId: string) {
   const productResult = await db.query<ProductRow>(
-    `SELECT id, kind, display_name, barcode FROM products WHERE id=$1 LIMIT 1`,
-    [productId],
+    `SELECT id, kind, display_name, barcode FROM products WHERE id=$1 AND (owner_household_id IS NULL OR owner_household_id=$2) LIMIT 1`,
+    [productId, householdId],
   );
   const product = productResult.rows[0];
   if (!product) return undefined;
 
-  const fieldsResult = await db.query<{
-    field_name: string;
-    value_json: unknown;
-    provider: string;
-    provider_record_id: string | null;
-    fetched_at: string | Date;
-    confidence: number | string | null;
-    user_override: boolean;
-  } & Record<string, unknown>>(
-    `SELECT field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override
-       FROM enrichment_fields
-      WHERE product_id=$1
-        AND (household_id IS NULL OR household_id=$2)
+  const fieldsResult = await db.query<EffectiveEnrichmentFieldRow & { field_name: string; stale: boolean; revision_time: string }>(
+    `SELECT id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override,
+            extract(epoch FROM fetched_at)::text AS revision_time, ${staleProductEvidenceSql} AS stale
+       FROM enrichment_fields f
+      WHERE product_id=$1 AND ${visibleProductEvidenceSql}
       ORDER BY field_name,
                user_override DESC,
-               CASE WHEN household_id=$2 THEN 1 ELSE 0 END DESC,
+               CASE WHEN user_override AND household_id=$2 THEN 1 ELSE 0 END DESC,
                provider,
                fetched_at DESC,
                id DESC`,
@@ -556,16 +534,28 @@ export async function loadProductDetail(db: DatabaseSession, householdId: string
     [productId],
   );
 
+  const manualRevision = (name: string) => manualFieldRevision(householdId, productId, name,
+    fieldsResult.rows.find(f => f.provider === "manual" && f.provider_record_id === householdId && f.field_name === name));
+  const fields = fieldsResult.rows.filter(f => !(f.provider === "manual" && f.value_json
+    && typeof f.value_json === "object" && !Object.keys(f.value_json).length));
+  const labelDecisions = resolveLabelEvidence(fields);
   return {
+    manualRevisions: {
+      ingredients: manualRevision("ingredients"), allergens: manualRevision("allergens"), nutriments: manualRevision("nutriments"),
+    },
     product: {
       id: product.id,
       kind: product.kind,
       displayName: product.display_name,
       barcode: product.barcode,
     },
-    fields: fieldsResult.rows.map((field) => ({
+    nutrition: resolveNutrition(fields.filter(row => !row.stale && row.field_name === "nutriments")),
+    fields: fields.map((field) => ({
       fieldName: field.field_name,
-      value: field.field_name === "barcode" ? String(field.value_json) : jsonValue(field.value_json),
+      ...labelDecisions.get(field.id),
+      ...(field.stale ? { stale: true } : {}),
+      value: field.field_name === "barcode" || labelDecisions.get(field.id)?.decision ? String(field.value_json)
+        : field.provider === "manual" ? field.value_json : jsonValue(field.value_json),
       provider: field.provider,
       providerRecordId: field.provider_record_id,
       fetchedAt: field.fetched_at instanceof Date ? field.fetched_at.toISOString() : new Date(field.fetched_at).toISOString(),

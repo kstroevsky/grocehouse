@@ -6,9 +6,8 @@ import {
   descriptor,
   expectedChunkSize,
   HOUSEHOLD_TRANSFER_CHUNK_SIZE_BYTES,
-  HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES,
+  assertTransferSizeLimit,
   HOUSEHOLD_TRANSFER_SESSION_TTL_MS,
-  HouseholdTransferArchiveTooLargeError,
   HouseholdTransferSessionConflictError,
   HouseholdTransferSessionNotFoundError,
   HouseholdTransferSessionValidationError,
@@ -234,11 +233,7 @@ export function createR2HouseholdTransferStore(
         for await (const part of Buffer.isBuffer(archive) ? [archive] : archive) {
           signal?.throwIfAborted();
           sizeBytes += part.length;
-          if (sizeBytes > HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES) {
-            throw new HouseholdTransferArchiveTooLargeError(
-              `Transfer archive exceeds the ${HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES} byte staging limit`,
-            );
-          }
+          assertTransferSizeLimit(sizeBytes);
           hash.update(part);
           for (let offset = 0; offset < part.length;) {
             signal?.throwIfAborted();

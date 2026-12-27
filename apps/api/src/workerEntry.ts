@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { handleAsNodeRequest } from "cloudflare:node";
 import { env } from "cloudflare:workers";
 import worker, { workerRouteDependencies, type CloudflareWorkerEnv } from "./cloudflareWorker.js";
+import { apiUnavailableStatus } from "./apiStatus.js";
 import type { Database } from "./db/database.js";
 import { openHyperdrivePostgresDatabase } from "./db/hyperdrivePostgresDatabase.js";
 import { requiredMigrationNames } from "./db/migrationManifest.js";
@@ -36,7 +37,20 @@ app.server.listen(port);
 export default {
   queue: worker.queue,
   async fetch(request: Request, bindings: CloudflareWorkerEnv): Promise<Response> {
-    const db = await openHyperdrivePostgresDatabase(bindings.HYPERDRIVE.connectionString);
+    // Liveness only needs the running router, even during a database outage.
+    const url = new URL(request.url);
+    if ((request.method === "GET" || request.method === "HEAD") && url.pathname === "/health" && !url.search) {
+      return handleAsNodeRequest(port, request);
+    }
+    let db: Database;
+    try {
+      db = await openHyperdrivePostgresDatabase(bindings.HYPERDRIVE.connectionString);
+    } catch {
+      // Connection failures happen before Fastify can handle the readiness query.
+      const { statusCode, body } = apiUnavailableStatus(database.kind);
+      const init = { status: statusCode, headers: { "cache-control": "no-store" } };
+      return request.method === "HEAD" ? new Response(null, init) : Response.json(body, init);
+    }
     try {
       return await connections.run(db, () => handleAsNodeRequest(port, request));
     } finally {

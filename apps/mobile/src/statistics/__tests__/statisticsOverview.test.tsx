@@ -337,3 +337,28 @@ test("statistics overview keeps pantry freshness coverage and attention evidence
   expect(screen.getByLabelText("Needs attention. 2/3 lots")).toBeTruthy();
   expect(screen.getByLabelText("Pantry freshness evidence missing for 1 lot.")).toBeTruthy();
 });
+
+test("compares the two finished UTC months, including year rollover and receipt averages", () => {
+  const statistics = statisticsFixture();
+  const month = (month: string, purchaseCount: number, receiptTotalMinor: number) => ({
+    month, purchaseCount, receiptTotalMinor, confirmedLineCount: purchaseCount,
+    confirmedLineTotalMinor: receiptTotalMinor, receiptLineDifferenceMinor: 0,
+  });
+  const december = month("2025-12", 2, 3000);
+  const january = month("2026-01", 3, 3600);
+  const february = month("2026-02", 1, 150);
+  statistics.spending.monthly = [december, january, february];
+  const view = render(<StatisticsOverview statistics={statistics} pantry={[]} />);
+  expect(screen.getByText("January 2026 compared with December 2025")).toBeTruthy();
+  expect(screen.getByText(/Recorded spending rose by 6,00.*20,0%/)).toBeTruthy();
+  expect(screen.getByText(/Average receipt · 12,00.*previously 15,00/)).toBeTruthy();
+  expect(screen.getByText(/3 receipts · previously 2 receipts/)).toBeTruthy();
+  statistics.spending.monthly = [month("2025-12", 1, 0), january, february];
+  view.rerender(<StatisticsOverview statistics={statistics} pantry={[]} />);
+  expect(screen.getByText(/Recorded spending rose by 36,00/).props.children).not.toContain("%");
+  for (const older of [month("2025-12", 0, 0), month("2025-11", 1, 3000)]) {
+    statistics.spending.monthly = [older, january, february];
+    view.rerender(<StatisticsOverview statistics={statistics} pantry={[]} />);
+    expect(screen.queryByText(/compared with/)).toBeNull();
+  }
+});

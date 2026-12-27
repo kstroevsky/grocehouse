@@ -38,59 +38,47 @@ export interface QueuedChangesWorkflowRuntime<Row extends OutboxRecord = OutboxR
   replayQueuedOperations(): Promise<{ succeeded: number; failed: number }>;
   refreshLocal(): Promise<void>;
   unresolvedRows(): Promise<Row[]>;
-  refreshRemote(): Promise<void>;
-  refreshHouseholdPantry(): Promise<void>;
-  discardFailedOperation(operationId: string): Promise<void>;
+  refreshRemote(mode?: "current"): Promise<void>;
+  refreshHouseholdPantry(mode?: "current"): Promise<void>;
+  discardFailedOperation(operationId: string, expected: Row): Promise<void>;
   cleanupDiscardedOperation(row: Row): Promise<void>;
-  synchronizeHouseholdState(): Promise<{ succeeded: number; failed: number }>;
+  synchronizeHouseholdState(mode?: "current"): Promise<{ succeeded: number; failed: number }>;
 }
 
 export function createQueuedChangesWorkflow<Row extends OutboxRecord>(
   runtime: QueuedChangesWorkflowRuntime<Row>,
 ) {
-  async function retryQueuedChanges(): Promise<{ recovered: number; failed: number }> {
-    const replay = await runtime.replayQueuedOperations();
-    await runtime.refreshLocal();
-    const unresolved = await runtime.unresolvedRows();
-    const failed = unresolved.filter((item) => item.state === "failed").length;
-    try {
-      await runtime.refreshRemote();
-    } catch {
-      // The queued operation state already records retry failures.
-    }
-    return { recovered: replay.succeeded, failed };
+  async function remainingChanges() {
+    const rows = await runtime.unresolvedRows();
+    const failed = rows.filter(row => row.state === "failed").length;
+    return { failed, pending: rows.length - failed };
   }
 
-  async function discardFailedQueuedChange(
-    row: Row,
-  ): Promise<{ status: "protected" } | { status: "discarded"; recovered: number }> {
-    if (row.kind === "confirm_purchase") return { status: "protected" };
+  async function retryQueuedChanges() {
+    const replay = await runtime.replayQueuedOperations();
+    await runtime.refreshLocal();
+    let refreshed = true;
+    try {
+      await runtime.refreshRemote("current");
+    } catch {
+      // An acknowledged write stays acknowledged even when the subsequent read fails.
+      refreshed = false;
+    }
+    return { recovered: replay.succeeded, refreshed, ...await remainingChanges() };
+  }
 
-    await runtime.refreshHouseholdPantry();
-    await runtime.discardFailedOperation(row.operation_id);
+  async function discardFailedQueuedChange(row: Row) {
+    if (row.kind === "confirm_purchase") return { status: "protected" as const };
+    await runtime.refreshHouseholdPantry("current");
+    await runtime.discardFailedOperation(row.operation_id, row);
     await runtime.cleanupDiscardedOperation(row);
-    const replay = await runtime.replayQueuedOperations();
-    await runtime.refreshLocal();
-    try {
-      await runtime.refreshRemote();
-    } catch {
-      // Authoritative pantry refresh completed before the failed local intent was removed.
-    }
-    return { status: "discarded", recovered: replay.succeeded };
+    return { status: "discarded" as const, ...await retryQueuedChanges() };
   }
 
-  async function syncHouseholdNow(): Promise<{ failed: number; pending: number }> {
-    await runtime.synchronizeHouseholdState();
-    const unresolved = await runtime.unresolvedRows();
-    return {
-      failed: unresolved.filter((item) => item.state === "failed").length,
-      pending: unresolved.filter((item) => item.state === "pending").length,
-    };
+  async function syncHouseholdNow() {
+    await runtime.synchronizeHouseholdState("current");
+    return remainingChanges();
   }
 
-  return {
-    retryQueuedChanges,
-    discardFailedQueuedChange,
-    syncHouseholdNow,
-  };
+  return { retryQueuedChanges, discardFailedQueuedChange, syncHouseholdNow };
 }

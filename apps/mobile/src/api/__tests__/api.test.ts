@@ -1307,7 +1307,9 @@ test("product detail and product writes preserve encoded IDs and request bodies"
   await withFetch(() => jsonResponse({ detail: {}, settings: { edges: [edge], preferences } }), async (requests) => {
     await fetchProductDetail("product/one");
     await refreshWebProductFacts("product/one");
-    await saveManualProductField("product/one", { fieldName: "ingredients", value: "Oats, water" });
+    const correction = { fieldName: "ingredients" as const, value: "Oats, water", expectedRevision: "a".repeat(64),
+      operationId: "correction-1", eventAt: "2026-11-07T10:00:00Z" };
+    await saveManualProductField("product/one", correction);
     await saveProductConversionEdge("product/one", edge);
     await saveProductUnitPreferences("product/one", preferences);
 
@@ -1317,7 +1319,7 @@ test("product detail and product writes preserve encoded IDs and request bodies"
     assert.equal(requests[1].init?.method, "POST");
     assert.ok(requestUrl(requests[2]).pathname.endsWith("/products/product%2Fone/manual-field"));
     assert.equal(requests[2].init?.method, "PUT");
-    assert.deepEqual(requestBody(requests[2]), { fieldName: "ingredients", value: "Oats, water" });
+    assert.deepEqual(requestBody(requests[2]), correction);
     assert.ok(requestUrl(requests[3]).pathname.endsWith("/products/product%2Fone/conversions"));
     assert.equal(requests[3].init?.method, "PUT");
     assert.deepEqual(requestBody(requests[3]), edge);

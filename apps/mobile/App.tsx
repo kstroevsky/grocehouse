@@ -108,6 +108,7 @@ import { CookScreen, type CookRecipeDraft, type PreparedDishMealDraft } from "./
 import { KitchenScreen } from "./src/screens/kitchenScreen";
 import { ProductDetailScreen } from "./src/screens/productDetailScreen";
 import { SessionScreen } from "./src/screens/sessionScreen";
+import { capturePackagePanel } from "./src/products/capturePackagePanel";
 import { useProductWorkflow } from "./src/products/productWorkflow";
 import {
   releaseRecoveryPhotoSource,
@@ -351,6 +352,7 @@ function HouseholdApp(props: {
     searchGenericFood,
     selectGenericFood,
   } = useProductWorkflow<Screen>({
+    nextOperationId: operationId,
     initialReturnTo: "kitchen",
     runBusy: actionFeedback.runBusy,
     setMessage: actionFeedback.setMessage,
@@ -1255,7 +1257,10 @@ function HouseholdApp(props: {
         },
       );
       if (!result) return;
-      const success = `Imported ${result.insertedRecords} new records · ${result.existingRecords} already present.`;
+      const warning = result.legacyStocktakeEvidenceMissing
+        ? " This older backup omits reviewed finds and photo groupings. Recheck the stocktake before applying it."
+        : "";
+      const success = `Imported ${result.insertedRecords} new records · ${result.existingRecords} already present.${warning}`;
       if (!household) {
         actionFeedback.setMessage(success);
         return;
@@ -1701,7 +1706,8 @@ function HouseholdApp(props: {
       error={actionFeedback.error}
       onRefreshPrices={refreshProductPrices}
       onRefreshWebFacts={refreshProductWebFacts}
-      onSaveManualField={(field) => void saveManualProductFact(field)}
+      capturePanel={Platform.OS === "android" ? capturePackagePanel : undefined}
+      onSaveManualField={saveManualProductFact}
       onUsdaQueryChange={setUsdaQuery}
       onSearchGenericFood={searchGenericFood}
       onSelectGenericFood={selectGenericFood}

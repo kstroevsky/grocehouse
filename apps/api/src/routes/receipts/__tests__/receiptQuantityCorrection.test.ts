@@ -3,6 +3,7 @@ import test from "node:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { buildPreparationEvidenceSnapshot, scalePreparationEvidence } from "../../../preparations/preparationEvidence.js";
 import { canonicalJson } from "../../../canonicalJson.js";
 import { createHouseholdTransferPendingState } from "../../../household/householdTransferPendingState.js";
 import { decodeHouseholdTransferBackup, exportHouseholdTransferBackup, householdTransferPendingState } from "../../../household/householdTransferBackup.js";
@@ -294,4 +295,44 @@ test("pending and committed quantity corrections survive household transfer", as
   assert.deepEqual(again.json(), applied.json());
   assert.equal((await target.db.query<{ count: number }>("SELECT count(*)::int AS count FROM operation_intents WHERE kind='receipt_line_quantity'")).rows[0]?.count, 2);
   assert.equal((await target.db.query<{ count: number }>("SELECT count(*)::int AS count FROM purchases")).rows[0]?.count, 0);
+});
+
+test("reviewed multipack total is committed once as measured stock and paid price on replay", async context => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  const created = await app.inject({
+    method: "POST", url: "/receipt-drafts/manual",
+    payload: {
+      operationId: "create-waffle-packs", storeName: "Market", purchasedAt: eventAt, printedTotalMinor: 486,
+      lines: [{ label: "Waffles 6 × 90 g", quantity: { value: 2, unit: "piece" }, paidMinor: 486 }],
+    },
+  });
+  assert.equal(created.statusCode, 200, created.body);
+  const draft = created.json<{ draft: Draft }>().draft;
+  const line = draft.lines[0]!;
+  const correction = { acquisitionQuantity: { value: 1080, unit: "g" }, packageQuantity: null };
+  const reviewed = await patchQuantity(app, draft, line.id, "review-waffle-total", correction);
+  assert.equal(reviewed.statusCode, 200, reviewed.body);
+  const updated = reviewed.json<CorrectionResult>().draft;
+  const first = await confirm(app, updated, "confirm-waffle-total");
+  assert.equal(first.statusCode, 200, first.body);
+  const replay = await confirm(app, updated, "confirm-waffle-total");
+  assert.equal(replay.statusCode, 200, replay.body);
+  const ledger = await db.query(`SELECT pl.acquisition_quantity::float8 AS acquired, pl.acquisition_unit AS unit,
+    pl.package_quantity AS pack, sl.acquired_quantity::float8 AS stock, sl.normalized_unit AS normalized,
+    sm.quantity::float8 AS movement, pl.paid_minor AS paid, po.paid_minor AS price, po.basis_json AS basis
+    FROM purchase_lines pl JOIN stock_lots sl ON sl.purchase_line_id=pl.id
+    JOIN stock_movements sm ON sm.purchase_line_id=pl.id JOIN price_observations po ON po.purchase_line_id=pl.id`);
+  assert.deepEqual(ledger.rows, [{
+    acquired: 1080, unit: "g", pack: null, stock: 1080, normalized: "g", movement: 1080, paid: 486, price: 486,
+    basis: { kind: "mass", paid: { minor: 486, currency: "EUR" }, quantity: { value: 1080, unit: "g" } },
+  }]);
+
+  const lots = await db.query<{ id: string; household_id: string }>("SELECT id, household_id FROM stock_lots");
+  assert.equal(lots.rows.length, 1);
+  const lot = lots.rows[0]!;
+  const half = await buildPreparationEvidenceSnapshot(db, lot.household_id,
+    [{ lotId: lot.id, quantity: 540, unit: "g" }], { quantity: 2, unit: "piece" });
+  assert.equal(half.cost.totalMinor, 243);
+  assert.equal(scalePreparationEvidence(half, 0.5).cost.totalMinor, 121.5);
 });

@@ -80,6 +80,8 @@ Tracked native sources currently cover Android. The mobile package exposes both 
 | `USDA_FDC_API_KEY` | API | Optional USDA FoodData Central provider credential. |
 | `OPENFOODFACTS_CONTACT` | API | Optional contact string used in Open Food Facts requests. |
 | `EXPO_PUBLIC_API_BASE_URL` | Mobile | Defaults to `http://127.0.0.1:4310` for local development. Release mobile code rejects configured non-loopback `http://` endpoints. Use `https://` for remote release endpoints. |
+| `EXPO_PUBLIC_RECEIPT_OCR_SUBMISSION` | Android | Set to `1` only with v20-compatible readers to enable native receipt submissions. Existing queued commands retain their replay path. |
+| `EXPO_PUBLIC_GROCERIES_OFFLINE_SESSION` | Android | Set to `1` to allow a previously validated, unexpired session for this API base to start after a network failure or timeout. |
 | `EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS` | Mobile | Set to `true` to require an authenticated household session before mounting household state. This is only a mode flag and must never contain a credential. |
 | `EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID` | Mobile | Legacy development household identifier used only when authenticated sessions are disabled. Configure it together with the member identifier. |
 | `EXPO_PUBLIC_GROCERIES_MEMBER_ID` | Mobile | Legacy development member identifier used only when authenticated sessions are disabled. Configure it together with the household identifier. |
@@ -92,7 +94,16 @@ Headerless API requests use fixed legacy IDs only on loopback binds. A non-loopb
 
 Run `pnpm worker:rehearse` with Docker running. It builds the Wrangler deployment bundle locally, starts an isolated PostgreSQL 18 container, applies the checked-in migrations and runs the bundle in workerd with temporary R2 storage. It ignores the configured application database. The test creates two household members and an outsider. It exercises authenticated multipart intake, restart and retry, explicit review, concurrent cooking, transfer integrity and session revocation. It also [simulates receipt extraction outages](docs/runbooks/receipt-extraction-queue-recovery.md#local-rehearsal) through both queues and verifies recovery from quarantine. No account or inference provider is required. Run `node scripts/transfer-r2-rehearsal.mjs` for conflicting chunks, corrupted archives and retained-media checks.
 
-Wrangler starts [workerEntry.ts](apps/api/src/workerEntry.ts). Fastify must finish registering routes at module startup because its router generates functions. Each HTTP request gets its own database connection. The [Node HTTP bridge](https://developers.cloudflare.com/workers/runtime-apis/nodejs/http/) passes requests to the shared router. The Fastify injection adapter remains available for Node integration tests.
+Run `pnpm worker:rehearse --pooled` to check the same workflows with a restricted database login and a two-connection [transaction pool](scripts/worker-transaction-pool.mjs). This mode downloads PgBouncer from the Alpine package repository inside the disposable container. Migrations and fixture setup use the direct administrator connection. The Worker uses the pool, which clears session state after each transaction. This deliberately tests the loss of cursors held past commit. Verify pooling again on the intended [Hyperdrive deployment](https://developers.cloudflare.com/hyperdrive/concepts/connection-pooling/).
+
+Run `pnpm worker:rehearse --capacity` or `pnpm worker:rehearse --pooled --capacity` with about 100 MB of synthetic originals. The [capacity check](scripts/transfer-capacity.mjs) relays one chunk at a time, removes only the synthetic originals and rows in the disposable fixture, restores them from the archive and checks each digest. It also checks that a sixteenth large original triggers HTTP 413 without leaving new staged objects. See the [local measurements](docs/product-planning/roadmap-audit-2026-12-27.md#v6-capacity-check).
+
+Wrangler starts [workerEntry.ts](apps/api/src/workerEntry.ts). Fastify must finish registering routes at module startup because its router generates functions. Database connections are scoped to individual requests. The [Node HTTP bridge](https://developers.cloudflare.com/workers/runtime-apis/nodejs/http/) passes requests to the shared router. The Fastify injection adapter remains available for Node integration tests.
+
+For monitoring, use the exact paths below without query parameters. Both accept GET and HEAD.
+
+- `/health` checks the running HTTP router. It stays available during database outages.
+- `/ready` checks database access and the required migration names. A failed connection, failed query or missing migration returns 503 without database error details. Readiness responses disable HTTP caching. Check R2, queues, session revocation and write visibility separately.
 
 The installed workerd supports compatibility dates through 2026-11-17. Both rehearsals use that date locally. The deployment config targets 2026-11-28. Before the hosted pilot, replace the placeholder Hyperdrive ID in the deployment configuration and verify the binding has [query caching disabled](https://developers.cloudflare.com/hyperdrive/concepts/query-caching/). Session revocation and pantry reads after writes require current data. Verify the same scenarios against the intended HTTPS endpoint, managed PostgreSQL pool, R2 buckets and [deployed queues](docs/runbooks/receipt-extraction-queue-recovery.md). Local runs do not establish hosted behavior.
 
@@ -111,6 +122,10 @@ Receipt and recovery images selected on mobile are copied into app document stor
 `apps/mobile/src/localDb/__tests__/fixtures/v2-source-history.sql` freezes a schema-and-queue sample derived from Git commit `f824df82223a6094c13e0c7a5f477c478083532d`, where the mobile database schema was version `2`. Treat it as source-history characterization evidence. Because the application is pre-beta, earlier installed builds are not a supported compatibility target. Preserve migration and replay tests that protect current durable data, and establish an explicit installed-client support horizon before beta or any release that promises upgrade compatibility.
 
 ## Database and backups
+
+**Household transfer.** V6 includes reviewed stocktake finds and photo overlap groups. Upgrade the receiving API before exporting. Use a fresh V6 export from the original household when possible. V2–V5 cannot recover those decisions. Keep the installation and paired database/media recovery set until the restored household is verified. See the [transfer audit](docs/product-planning/roadmap-audit-2026-12-27.md).
+
+Apply migration `033_global_gtin_identity.sql` before starting the updated API. It checks equivalent global barcode representations across product IDs. If `products_global_gtin_unique` fails, keep writers stopped and review the conflicting records against package evidence before retrying. Preserve both IDs and their histories. Never merge by name or price. Set `OPENFOODFACTS_CONTACT` to an operator contact for shared deployments.
 
 PGlite is the default local API database. For a complete PGlite recovery point, stop API writers, archive the PGlite data directory, and archive the matching retained receipt-media root.
 

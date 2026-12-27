@@ -1,7 +1,7 @@
 import { kitchenDay, needsDateCheck } from "@groceries/domain";
 import { useKitchenDay } from "../inventory/useKitchenDay";
 import { useEffect, useRef, useState } from "react";
-import { normalizeGtin } from "@groceries/contracts";
+import { globalGtin } from "@groceries/contracts";
 import type { Unit } from "@groceries/domain";
 import { Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import type {
@@ -13,11 +13,21 @@ import type {
   RecurringShoppingSuggestion,
   ShoppingIntent,
 } from "../api";
+import { estimateShoppingCost, hasReceiptPaidEvidence, shoppingPrices, type ShoppingCost } from "../shopping/shoppingCost";
+import { ShoppingSuggestions } from "../shopping/shoppingSuggestions";
 import type { ShoppingResolution } from "../shopping/shoppingActions";
 import { Button, SmallButton } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import { BarcodeScanner } from "../ui/barcodeScanner";
-import { euro, isUnresolvedProductId, priceBasisLabel, quantity } from "../ui/displayFormatting";
+import { euro, isUnresolvedProductId, paidUnitPrice, priceBasisLabel, quantity } from "../ui/displayFormatting";
+
+function catalogCode(value?: string) {
+  try {
+    return value ? globalGtin(value) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 interface RestockEditor {
   key: string;
@@ -228,39 +238,15 @@ function resolvedShoppingLabel(resolution: ShoppingIntent["resolution"]): string
   return "Dismissed";
 }
 
-function recurringTimingLabel(status: RecurringShoppingSuggestion["evidence"]["timingStatus"]): string {
-  if (status === "due") return "Due based on purchase history";
-  if (status === "upcoming") return "Upcoming based on purchase history";
-  return "Needs more interval history";
-}
-
 interface UnitPrice {
   minorPerUnit: number;
   unit: "kg" | "l";
 }
 
 function normalizedUnitPrice(item: PriceHistoryItem): UnitPrice | null {
-  const basis = item.basis;
-  if (basis.kind !== "mass" && basis.kind !== "volume") return null;
-  if (!Number.isSafeInteger(item.paidMinor) || item.paidMinor < 0
-    || item.currency !== basis.paid.currency || item.paidMinor !== basis.paid.minor
-    || !Number.isFinite(basis.quantity.value) || basis.quantity.value <= 0) return null;
-  const { unit, value } = basis.quantity;
-  const isMass = basis.kind === "mass";
-  if (isMass ? (unit !== "g" && unit !== "kg") : (unit !== "ml" && unit !== "l")) return null;
-  const baseUnits = (unit === "g" || unit === "ml") ? value / 1000 : value;
-  const minorPerUnit = item.paidMinor / baseUnits;
-  if (!Number.isFinite(minorPerUnit) || !Number.isSafeInteger(Math.round(minorPerUnit))) return null;
-  return { minorPerUnit, unit: isMass ? "kg" : "l" };
-}
-
-function hasReceiptPaidEvidence(item: PriceHistoryItem): boolean {
-  return Number.isSafeInteger(item.paidMinor) && item.paidMinor >= 0
-    && item.paidMinor === item.basis.paid.minor
-    && item.currency === item.basis.paid.currency
-    && item.purchaseLineId.trim().length > 0
-    && item.storeName.trim().length > 0
-    && Number.isFinite(Date.parse(item.observedAt));
+  const price = paidUnitPrice(item);
+  if (!price || price.unit === "piece" || !Number.isSafeInteger(Math.round(price.minorPerUnit))) return null;
+  return { minorPerUnit: price.minorPerUnit, unit: price.unit };
 }
 
 function repeatPurchaseQuantity(item: PriceHistoryItem): { value: number; unit: Unit } | null {
@@ -312,47 +298,6 @@ interface RecentPurchase {
   active: boolean;
   repeatPrice?: PriceHistoryItem;
   previousComparablePrice?: PriceHistoryItem;
-}
-
-interface ShoppingCompanion {
-  productId: string;
-  productName: string;
-  boughtWithName: string;
-  pairSessionCount: number;
-  sourceSessionCount: number;
-}
-
-function shoppingCompanions(
-  activeProductIds: ReadonlySet<string>,
-  catalogProductIds: ReadonlySet<string>,
-  recurringSuggestions: readonly RecurringShoppingSuggestion[],
-): ShoppingCompanion[] {
-  const companions = new Map<string, ShoppingCompanion>();
-  for (const suggestion of recurringSuggestions) {
-    if (!activeProductIds.has(suggestion.productId)) continue;
-    for (const pair of suggestion.evidence.coPurchases) {
-      if (pair.pairSessionCount < 2 || activeProductIds.has(pair.productId) || !catalogProductIds.has(pair.productId)) {
-        continue;
-      }
-      const existing = companions.get(pair.productId);
-      if (existing && (existing.pairSessionCount > pair.pairSessionCount
-        || (existing.pairSessionCount === pair.pairSessionCount
-          && existing.sourceSessionCount <= suggestion.evidence.shoppingSessionCount))) {
-        continue;
-      }
-      companions.set(pair.productId, {
-        productId: pair.productId,
-        productName: pair.productName,
-        boughtWithName: suggestion.productName,
-        pairSessionCount: pair.pairSessionCount,
-        sourceSessionCount: suggestion.evidence.shoppingSessionCount,
-      });
-    }
-  }
-  return [...companions.values()].sort((left, right) =>
-    right.pairSessionCount - left.pairSessionCount
-    || left.productName.localeCompare(right.productName)
-    || left.productId.localeCompare(right.productId));
 }
 
 function RuleEditor(props: {
@@ -427,6 +372,7 @@ function RuleEditor(props: {
 function ShoppingIntentCard(props: {
   intent: ShoppingIntent;
   lastPaid?: PriceHistoryItem;
+  cost?: ShoppingCost;
   pantryBalance?: PantryBalance;
   currentMemberId: string;
   busy: boolean;
@@ -500,6 +446,11 @@ function ShoppingIntentCard(props: {
       {manualGap ? <Text style={styles.note}>{manualGap}</Text> : null}
       <Text style={styles.note}>Source · {shoppingOriginLabel(intent.origin.kind)}</Text>
       {intent.origin.kind === "recipe" ? <RecipeShortages intent={intent} /> : null}
+      {props.cost ? (
+        <Text style={styles.note}>{"minor" in props.cost
+          ? `Estimated cost · ${euro(props.cost.minor)}`
+          : `Excluded · ${props.cost.reason}`}</Text>
+      ) : null}
       {props.lastPaid ? (
         <Text style={styles.note}>
           Last receipt-paid · {euro(props.lastPaid.paidMinor)} for {priceBasisLabel(props.lastPaid)}
@@ -639,6 +590,7 @@ export function RestockScreen(props: {
   const editors = restockEditors(props.pantry, props.rules);
   const shoppingScrollRef = useRef<ScrollView>(null);
   const addItemTop = useRef(0);
+  const [showCost, setShowCost] = useState(false);
   const [listFilter, setListFilter] = useState("");
   const [listFilterExpanded, setListFilterExpanded] = useState(false);
   const [pantryReviewExpanded, setPantryReviewExpanded] = useState(false);
@@ -692,7 +644,6 @@ export function RestockScreen(props: {
   const [visibleProductCount, setVisibleProductCount] = useState(8);
   const [externalSearch, setExternalSearch] = useState<{ query: string; products: ExternalProductCandidate[] } | null>(null);
   const [visibleExternalCount, setVisibleExternalCount] = useState(8);
-  const [visibleCompanionCount, setVisibleCompanionCount] = useState(4);
   const [visibleRecentPurchaseCount, setVisibleRecentPurchaseCount] = useState(6);
   const [externalSearching, setExternalSearching] = useState(false);
   const [externalSearchError, setExternalSearchError] = useState<string | null>(null);
@@ -771,7 +722,8 @@ export function RestockScreen(props: {
     }
   };
   const normalizedSearch = newProductName.toLocaleLowerCase();
-  const isFullBarcode = /^(?:\d{8}|\d{12,14})$/.test(newProductName);
+  const isFullBarcode = /^(?:\d{8}|\d{12,14})$/.test(newProductName.replace(/[\s-]/g, ""));
+  const searchCode = isFullBarcode ? catalogCode(newProductName) : undefined;
   const normalizedListFilter = listFilter.trim().toLocaleLowerCase();
   const pantryBalances = recordedPantryBalances(props.pantry, useKitchenDay());
   const filteredIntents = props.intents.filter((intent) => (
@@ -792,24 +744,17 @@ export function RestockScreen(props: {
     : filteredIntents;
   const activeProductIds = new Set(props.intents.map((intent) => intent.productId));
   const productsById = new Map(props.products.map((product) => [product.id, product]));
-  const companions = shoppingCompanions(
-    activeProductIds,
-    new Set(productsById.keys()),
-    props.recurringSuggestions,
-  );
   const recentPurchaseByProduct = new Map<string, RecentPurchase>();
-  const latestReceiptPaidByProduct = new Map<string, PriceHistoryItem>();
   const recentPurchases: RecentPurchase[] = [];
   const orderedPrices = [...props.prices].sort((left, right) => (
     Date.parse(right.observedAt) - Date.parse(left.observedAt)
     || right.id.localeCompare(left.id)
   ));
+  const receiptPrices = shoppingPrices(orderedPrices, productsById);
+  const estimate = showCost ? estimateShoppingCost(visibleIntents, props.intents, receiptPrices) : null;
   for (const price of orderedPrices) {
     const product = productsById.get(price.productId);
     if (!product || isUnresolvedProductId(price.productId)) continue;
-    if (!latestReceiptPaidByProduct.has(price.productId) && hasReceiptPaidEvidence(price)) {
-      latestReceiptPaidByProduct.set(price.productId, price);
-    }
     const recent = recentPurchaseByProduct.get(price.productId);
     if (recent) {
       if (!recent.repeatPrice && repeatPurchaseQuantity(price)) recent.repeatPrice = price;
@@ -839,7 +784,7 @@ export function RestockScreen(props: {
   const matchingProducts = normalizedSearch
     ? [...props.products]
         .filter((product) => isFullBarcode
-          ? product.barcode === newProductName
+          ? !!searchCode && catalogCode(product.barcode) === searchCode
           : product.displayName.toLocaleLowerCase().includes(normalizedSearch)
             || product.barcode?.includes(newProductName))
         .sort((left, right) => left.displayName.localeCompare(right.displayName) || left.id.localeCompare(right.id))
@@ -914,7 +859,13 @@ export function RestockScreen(props: {
           </Pressable>
         ) : null}
 
-        <Text style={styles.sectionTitle}>Shopping list</Text>
+        <View style={[styles.correctionRow, { flexWrap: "wrap", alignItems: "center" }]}>
+          <Text style={styles.sectionTitle}>Shopping list</Text>
+          {props.intents.length > 0 ? (
+            <SmallButton label={showCost ? "Hide shopping cost estimate" : "Estimate shopping cost"}
+              text={showCost ? "Hide estimate" : "Estimate cost"} onPress={() => setShowCost(!showCost)} />
+          ) : null}
+        </View>
         {props.intents.length === 0 ? <Text style={styles.empty}>The household shopping list is empty.</Text> : null}
         {props.intents.length > 0 ? (
           <Button
@@ -1095,11 +1046,21 @@ export function RestockScreen(props: {
         {(normalizedListFilter || listSource !== "all" || withoutRecordedStock || potentialCoverageOnly || recordedGapOnly || freshnessReviewOnly || expiringSoonOnly) && filteredIntents.length === 0 ? (
           <Text style={styles.empty}>No shopping items match this filter.</Text>
         ) : null}
+        {estimate && estimate.lines.size > 0 ? (
+          <View style={styles.card}>
+            <Text accessibilityLiveRegion="polite" style={styles.strong}>{estimate.total === null
+              ? "No estimate available"
+              : `${estimate.priced === estimate.lines.size ? "Estimated total" : "Estimated subtotal"} · ${euro(estimate.total)}`}</Text>
+            <Text style={styles.note}>{estimate.priced} of {estimate.lines.size} visible {estimate.lines.size === 1 ? "item" : "items"} priced</Text>
+            <Text style={styles.note}>Uses requested quantities and the latest paid prices in loaded receipts. Store prices may differ.</Text>
+          </View>
+        ) : null}
         {visibleIntents.map((intent) => (
           <ShoppingIntentCard
             key={intent.id}
             intent={intent}
-            lastPaid={latestReceiptPaidByProduct.get(intent.productId)}
+            lastPaid={receiptPrices.latest.get(intent.productId)}
+            cost={estimate?.lines.get(intent.id)}
             pantryBalance={pantryBalances.get(intent.productId)}
             currentMemberId={props.currentMemberId}
             busy={props.busy}
@@ -1246,7 +1207,7 @@ export function RestockScreen(props: {
             onClose={() => setScannerOpen(false)}
             onScanned={({ value, barcodeType }) => {
               try {
-                const barcode = normalizeGtin(value, barcodeType);
+                const barcode = globalGtin(value, barcodeType);
                 invalidateExternalSearch();
                 setProductSearch(barcode);
                 setVisibleProductCount(8);
@@ -1329,10 +1290,11 @@ export function RestockScreen(props: {
         {!normalizedSearch ? <Text style={styles.empty}>Search known household products to add one.</Text> : null}
         {normalizedSearch && matchingProducts.length === 0 ? (
           <Text style={styles.empty}>{isFullBarcode
-            ? "No matching household barcode. Search Open Food Facts or enter a product name."
+            ? searchCode ? "No matching household barcode. Search Open Food Facts or enter a product name."
+              : "Invalid or retailer-local barcode. Enter the product name instead."
             : "No matching household product."}</Text>
         ) : null}
-        {isFullBarcode && matchingProducts.length === 0 ? (
+        {searchCode && matchingProducts.length === 0 ? (
           <>
             <Button
               label={`Find and add barcode ${newProductName}`}
@@ -1409,7 +1371,7 @@ export function RestockScreen(props: {
           <Text style={styles.sectionTitle}>Open Food Facts matches</Text>
         ) : null}
         {externalSearch?.query === newProductName ? externalSearch.products.slice(0, visibleExternalCount).map((candidate) => {
-          const knownProduct = props.products.find((product) => product.barcode === candidate.barcode);
+          const knownProduct = props.products.find((product) => catalogCode(product.barcode) === candidate.barcode);
           const alreadyAdded = knownProduct ? activeProductIds.has(knownProduct.id) : false;
           return (
             <View style={styles.card} key={candidate.barcode}>
@@ -1506,56 +1468,8 @@ export function RestockScreen(props: {
           />
         ) : null}
 
-        {companions.length > 0 ? (
-          <Text style={styles.sectionTitle}>Frequently bought together</Text>
-        ) : null}
-        {companions.slice(0, visibleCompanionCount).map((companion) => (
-          <View style={styles.card} key={companion.productId}>
-            <Text style={styles.itemName}>{companion.productName}</Text>
-            <Text style={styles.note}>
-              Bought with {companion.boughtWithName} in {companion.pairSessionCount} of {companion.sourceSessionCount} confirmed shopping sessions
-            </Text>
-            <Button
-              label={`Add ${companion.productName} from purchase history`}
-              secondary
-              disabled={!canAdd}
-              onPress={() => addProduct(companion.productId)}
-            />
-          </View>
-        ))}
-        {companions.length > visibleCompanionCount ? (
-          <Button
-            label="Show more frequently bought together"
-            secondary
-            disabled={props.busy}
-            onPress={() => setVisibleCompanionCount((count) => count + 4)}
-          />
-        ) : null}
-
-        <Text style={styles.sectionTitle}>Recurring suggestions</Text>
-        {props.recurringSuggestions.length === 0 ? <Text style={styles.empty}>No recurring purchase suggestions yet.</Text> : null}
-        {props.recurringSuggestions.map((suggestion) => {
-          const active = activeProductIds.has(suggestion.productId) || suggestion.activeShoppingIntentIds.length > 0;
-          return (
-            <View style={styles.card} key={suggestion.productId}>
-              <Text style={styles.itemName}>{suggestion.productName}</Text>
-              <Text style={styles.strong}>{recurringTimingLabel(suggestion.evidence.timingStatus)}</Text>
-              <Text style={styles.note}>
-                Evidence · {suggestion.evidence.shoppingSessionCount} confirmed shopping sessions
-              </Text>
-              <Text style={styles.note}>Last purchase · {suggestion.evidence.lastPurchasedAt.slice(0, 10)}</Text>
-              {suggestion.evidence.typicalIntervalDays === null ? null : (
-                <Text style={styles.note}>Typical interval · {suggestion.evidence.typicalIntervalDays} days</Text>
-              )}
-              <Button
-                label={active ? `${suggestion.productName} already on shopping list` : `Add ${suggestion.productName} from recurring suggestion`}
-                secondary
-                disabled={!canAdd || active}
-                onPress={() => addProduct(suggestion.productId)}
-              />
-            </View>
-          );
-        })}
+        <ShoppingSuggestions suggestions={props.recurringSuggestions} activeProductIds={activeProductIds}
+          products={productsById} busy={props.busy} canAdd={canAdd} addProduct={addProduct} />
 
         <Text style={styles.sectionTitle}>Minimums</Text>
         {editors.length === 0 ? <Text style={styles.empty}>Add pantry stock before setting a restock minimum.</Text> : null}

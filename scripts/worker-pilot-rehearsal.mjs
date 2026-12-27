@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { startTransactionPool } from "./worker-transaction-pool.mjs";
 import { openDatabase } from "../apps/api/src/db/client.ts";
 import { runMigrations } from "../apps/api/src/db/migrationRunner.ts";
 import { issueHouseholdSession, revokeHouseholdSession } from "../apps/api/src/household/sessionAccess.ts";
@@ -21,6 +22,7 @@ const { Miniflare, convertV4MiniflareOptions } = createRequire(requireApi.resolv
 const docker = (...args) => execFileSync("docker", args, { encoding: "utf8" }).trim();
 const root = await mkdtemp(join(tmpdir(), "grocehouse-pilot-"));
 const password = randomUUID();
+const pooled = process.argv.includes("--pooled");
 let container, db, runtime;
 try {
   execFileSync("pnpm", ["exec", "wrangler", "deploy", "--dry-run", "--outdir", root], {
@@ -28,7 +30,8 @@ try {
   });
   const config = JSON.parse(await readFile(join(api, "wrangler.jsonc"), "utf8"));
   const script = await readFile(join(root, "workerEntry.js"), "utf8");
-  container = docker("run", "--rm", "-d", "-p", "127.0.0.1::5432", "-e", "POSTGRES_PASSWORD=" + password, "postgres:18-alpine");
+  container = docker("run", "--rm", "-d", "-p", "127.0.0.1::5432",
+    ...(pooled ? ["-p", "127.0.0.1::6432"] : []), "-e", "POSTGRES_PASSWORD=" + password, "postgres:18-alpine");
   const endpoint = docker("port", container, "5432/tcp");
   assert.match(endpoint, /^127\.0\.0\.1:\d+$/);
   const port = endpoint.split(":").at(-1);
@@ -44,6 +47,7 @@ try {
   }
   db = await openDatabase(url);
   await runMigrations(db);
+  const workerUrl = pooled ? await startTransactionPool(container, db) : url;
   await db.exec(`INSERT INTO households(id,display_name) VALUES('other','Other');
     INSERT INTO members(id,display_name) VALUES('second','Second'),('outside','Outside');
     INSERT INTO household_memberships(household_id,member_id) VALUES('household:legacy','second'),('other','outside')`);
@@ -58,13 +62,12 @@ try {
   const start = (options = {}, observers = []) => new Miniflare(convertV4MiniflareOptions({
     workers: [{
       name: config.name, modules: true, script, compatibilityDate, compatibilityFlags: config.compatibility_flags,
-      hyperdrives: { HYPERDRIVE: url },
+      hyperdrives: { HYPERDRIVE: workerUrl },
       r2Buckets: Object.fromEntries(config.r2_buckets.map(b => [b.binding, b.bucket_name])),
       ...options,
     }, ...observers],
     resourcePersistencePath: join(root, "storage"),
   }));
-  runtime = start();
   async function send(path, { token = first, body, method = body ? "POST" : "GET", status = 200 } = {}) {
     const headers = token ? { authorization: "Bearer " + token } : {};
     if (body && !(body instanceof FormData)) {
@@ -82,7 +85,33 @@ try {
     assert.equal(response.status, status, `${method} ${path}: ${text.slice(0, 250)}`);
     return JSON.parse(text);
   }
+  // Exercise connection establishment, which fails before the query in /ready.
+  runtime = start({ hyperdrives: { HYPERDRIVE: url.replace(/\/postgres$/, "/missing_pilot_database") } });
+  const unavailable = { status: "unavailable", service: "groceries-api", database: "postgres" };
+  assert.deepEqual(await send("/ready", { token: null, status: 503 }), unavailable);
+  assert.equal((await send("/health", { token: null })).status, "ok");
+  assert.deepEqual(await send("/pantry", { status: 503 }), unavailable);
+  for (const [path, status] of [["/health", 200], ["/ready", 503]]) {
+    const response = await runtime.dispatchFetch("https://localhost" + path, { method: "HEAD" });
+    assert.equal(response.status, status);
+    assert.equal(await response.text(), "");
+  }
+  await runtime.dispose();
+  runtime = start();
+  if (pooled) {
+    // A successful probe alone cannot tell whether the Worker bypassed the pool.
+    await db.exec("REVOKE SELECT ON schema_migrations FROM pilot_runtime");
+    assert.deepEqual(await send("/ready", { token: null, status: 503 }), unavailable);
+    await db.exec("GRANT SELECT ON schema_migrations TO pilot_runtime");
+    assert.equal((await send("/ready", { token: null })).status, "ready");
+    console.log("PASS Worker uses the restricted pool login");
+  }
+  const migration = (await db.query("SELECT name FROM schema_migrations ORDER BY name DESC LIMIT 1")).rows[0].name;
+  await db.query("UPDATE schema_migrations SET name='pilot-omitted' WHERE name=$1", [migration]);
+  assert.deepEqual(await send("/ready", { token: null, status: 503 }), unavailable);
+  await db.query("UPDATE schema_migrations SET name=$1 WHERE name='pilot-omitted'", [migration]);
   assert.equal((await send("/ready", { token: null })).status, "ready");
+  console.log("PASS liveness during connection failure, private 503 and migration readiness recovery");
   await send("/pantry", { token: null, status: 401 });
   const identities = await Promise.all([first, outside, second].map(token => send("/session", { token })));
   assert.deepEqual(identities.map(item => item.memberId), ["member:legacy", "outside", "second"]);
@@ -149,6 +178,17 @@ try {
   assert.equal(remaining.pantry[0].remaining, 1);
   console.log("PASS stale lot rejection and concurrent cooking replay");
 
+  await db.exec(`INSERT INTO stocktake_sessions(id,household_id,client_session_id,location_scope,state,created_by_member_id)
+    VALUES('review','household:legacy','review-session','pantry','open','member:legacy');
+    INSERT INTO stocktake_photo_proposals(session_id,proposal_id,overlap_group_id)
+    SELECT 'review','proposal-' || n,'group-' || (n / 2) FROM generate_series(0,8191) n`);
+  const image = new FormData();
+  image.append("file", new Blob([nativeReceiptBytes], { type: "image/png" }), "stocktake.png");
+  await send("/stocktakes/review-session/observations?observationId=photo-001&viewType=overview", { body: image });
+  const found = n => ({ clientItemId: "reviewed-" + n, sourceProposalId: "proposal-" + n,
+    displayName: "Beans", countedQuantity: 2, unit: "piece", evidenceObservationIds: ["photo-001"] });
+  await send("/stocktakes/review-session/found-items", { body: found(0) });
+
   const { transfer } = await send("/household/transfer/exports", { body: { pendingOperations: [] } });
   await runtime.dispose();
   runtime = start();
@@ -164,12 +204,32 @@ try {
   assert.equal(archive.length, transfer.sizeBytes);
   assert.equal(createHash("sha256").update(archive).digest("hex"), transfer.sha256);
   const backup = JSON.parse(archive.toString("utf8"));
-  assert.equal(backup.formatVersion, 5);
+  assert.equal(backup.formatVersion, 6);
   assert.equal(backup.media.objects.length, 1);
   assert.deepEqual(Buffer.from(backup.media.objects[0].bytesBase64, "base64"), nativeReceiptBytes);
   assert.equal(backup.tables.purchases.length, 1);
   assert.equal(backup.tables.recipe_preparations.length, 1);
   assert.equal(backup.tables.stock_lot_evidence.length, 1);
+  assert.equal(backup.recordCounts.stocktake_photo_proposals, 8192);
+  assert.equal(backup.tables.stocktake_found_items[0].overlap_group_id, "group-0");
+  // Remove only the synthetic review in this disposable database and recover it from R2.
+  await db.exec("DELETE FROM stocktake_found_items WHERE session_id='review'; DELETE FROM stocktake_photo_proposals WHERE session_id='review'");
+  const staged = await send("/household/transfer/imports", { body: { sizeBytes: archive.length, sha256: transfer.sha256 } });
+  const importPath = "/household/transfer/imports/" + staged.transfer.sessionId;
+  assert.ok(chunks.length > 1);
+  for (const [index, chunk] of chunks.entries()) {
+    if (index === 1) {
+      await runtime.dispose();
+      runtime = start();
+      assert.deepEqual((await send(importPath)).transfer.receivedChunkIndexes, [0]);
+    }
+    await send(importPath + "/chunks/" + index, { method: "PUT", body: { bytesBase64: chunk.toString("base64") } });
+  }
+  const reviewImport = await send(importPath + "/finalize", { method: "POST" });
+  assert.equal(reviewImport.result.insertedRecords, 8193);
+  assert.equal((await send(importPath + "/finalize", { method: "POST" })).result.insertedRecords, 0);
+  await send("/stocktakes/review-session/found-items", { body: found(1), status: 409 });
+  console.log("PASS stocktake review restore and duplicate protection", archive.length, "archive bytes");
   await revokeHouseholdSession(db, second);
   await send("/pantry", { token: second, status: 401 });
   assert.deepEqual(await send("/pantry"), remaining);
@@ -277,6 +337,15 @@ try {
   await send("/receipt-intakes/queue-quarantine", { token: outside, status: 404 });
   assert.deepEqual(await send("/pantry"), remaining);
   console.log(`PASS quarantine after ${exhausted} failures, replay and duplicate upload without new stock`);
+
+  if (process.argv.includes("--capacity")) {
+    const { rehearseTransferCapacity } = await import("./transfer-capacity.mjs");
+    await runtime.dispose();
+    runtime = start();
+    const { token } = await issueHouseholdSession(db, { householdId: "other", memberId: "outside" },
+      new Date(Date.now() + 30 * 60_000));
+    await rehearseTransferCapacity(db, runtime, (path, options) => send(path, { ...options, token }));
+  }
 } finally {
   try {
     await runtime?.dispose();

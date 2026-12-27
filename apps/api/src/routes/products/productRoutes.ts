@@ -4,16 +4,20 @@ import {
   externalProductImportRequestSchema,
   externalProductSearchRequestSchema,
   manualProductFieldRequestSchema,
+  manualProductFieldCommandSchema,
   usdaMapRequestSchema,
   usdaSearchRequestSchema,
 } from "@groceries/contracts";
+import { saveManualField } from "../../products/manualProductFields.js";
 import type { AccessContext } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
 import {
   fetchExactWebProductSources,
   fetchOpenPrices,
   fetchUsdaFoodDetails,
-  normalizeGtin,
+  globalGtin,
+  OPEN_FOOD_FACTS_SEARCH_CACHE_PROVIDER,
+  ProductIdentityError,
   searchOpenFoodFactsProducts,
   type OpenFoodFactsProduct,
   searchUsdaFoods,
@@ -24,10 +28,9 @@ import {
   createManualHouseholdProduct,
   loadProductDetail,
   lookupExactOpenFoodFactsProduct,
-  persistExactWebProductSources,
-  persistHouseholdProductOverride,
   persistOpenPrices,
   persistUsdaFoodMapping,
+  usdaReferenceRevision,
   readLookupCache,
   writeLookupCache,
 } from "../../products/productCatalog.js";
@@ -35,7 +38,6 @@ import {
 const OPEN_PRICES_LOOKUP_TTL_MS = 12 * 60 * 60 * 1000;
 const USDA_FOUND_LOOKUP_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const USDA_NOT_FOUND_LOOKUP_TTL_MS = 24 * 60 * 60 * 1000;
-const OPEN_FOOD_FACTS_SEARCH_CACHE_PROVIDER = "openfoodfacts_search_v2";
 const SEARCH_FOUND_LOOKUP_TTL_MS = 24 * 60 * 60 * 1000;
 const SEARCH_NOT_FOUND_LOOKUP_TTL_MS = 6 * 60 * 60 * 1000;
 
@@ -79,22 +81,21 @@ export function registerProductDetailRoutes(
 
   app.put<{ Params: { productId: string } }>("/products/:productId/manual-field", async (request) => {
     const access = accessFor(request);
-    const parsed = manualProductFieldRequestSchema.safeParse(request.body);
-    if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid manual product field");
-
-    const detail = await db.transaction(async (tx) => {
-      await requireAccessibleProduct(tx, access.householdId, request.params.productId);
-      await persistHouseholdProductOverride(
-        tx,
-        access.householdId,
-        request.params.productId,
-        parsed.data.fieldName,
-        parsed.data.value,
-      );
-      return loadProductDetail(tx, access.householdId, request.params.productId);
+    const parsed = manualProductFieldCommandSchema.safeParse(request.body);
+    const productId = request.params.productId;
+    if (!parsed.success) {
+      if (manualProductFieldRequestSchema.safeParse(request.body).success) {
+        await requireAccessibleProduct(db, access.householdId, productId);
+        throw apiError(409, "Update the app and reopen this product before saving corrections.");
+      }
+      throw apiError(400, "Invalid product correction or missing revision.");
+    }
+    return db.transaction(async tx => {
+      const receipt = await saveManualField(tx, access, productId, parsed.data);
+      const detail = await loadProductDetail(tx, access.householdId, productId);
+      if (!detail) throw apiError(404, "Product unavailable");
+      return { detail, receipt };
     });
-    if (!detail) throw apiError(404, `Product ${request.params.productId} was not found`);
-    return { detail };
   });
 }
 
@@ -122,18 +123,23 @@ export function registerExternalProductDataRoutes(
       throw apiError(409, "Web product facts require a packaged product with a verified barcode");
     }
 
+    try {
+      globalGtin(product.barcode);
+    } catch {
+      throw apiError(422, "This code needs manual review. Check the package instead.");
+    }
     let sources;
     try {
       sources = await fetchExactWebProductSources(product.barcode);
     } catch (error) {
       throw apiError(502, error instanceof Error ? error.message : "Web product lookup failed");
     }
-    const fetchedAt = new Date().toISOString();
-    const fieldsPersisted = await db.transaction((tx) => persistExactWebProductSources(tx, product.id, sources, fetchedAt));
+    // A code on a page is discovery evidence only. Keep the results out of the catalog.
     return {
       detail: await loadProductDetail(db, access.householdId, product.id),
       matchedSources: sources.length,
-      fieldsPersisted,
+      fieldsPersisted: 0,
+      references: sources.map(({ url, sourceDate }) => ({ url, sourceDate })),
     };
   });
 
@@ -154,7 +160,12 @@ export function registerExternalProductDataRoutes(
     if (!product) throw apiError(404, `Product ${request.params.productId} was not found`);
     if (!product.barcode) throw apiError(409, "Public product prices require a verified barcode");
 
-    const cached = await readLookupCache<OpenPriceObservation[]>(db, "open_prices", product.barcode);
+    try {
+      globalGtin(product.barcode);
+    } catch {
+      throw apiError(422, "This code needs manual review. Public prices are unavailable.");
+    }
+    const cached = await readLookupCache<OpenPriceObservation[]>(db, "open_prices_v2", product.barcode);
     let observations = cached?.status === "found" ? cached.response : [];
     if (!cached) {
       try {
@@ -164,7 +175,7 @@ export function registerExternalProductDataRoutes(
       }
       await writeLookupCache(
         db,
-        "open_prices",
+        "open_prices_v2",
         product.barcode,
         observations.length > 0 ? "found" : "not_found",
         observations,
@@ -238,18 +249,21 @@ export function registerExternalProductDataRoutes(
     const apiKey = process.env.USDA_FDC_API_KEY?.trim();
     if (!apiKey) throw apiError(503, "USDA_FDC_API_KEY is not configured");
 
+    const revision = await usdaReferenceRevision(db, access.householdId, product.id);
     const lookupKey = `fdc:${parsed.data.fdcId}`;
     const cached = await readLookupCache<Record<string, unknown>>(db, "usda_fooddata_central_detail", lookupKey);
     let food = cached?.status === "found" ? cached.response : undefined;
+    const fetchedAt = food && cached ? cached.fetchedAt : new Date().toISOString();
     if (!food) {
       try {
         food = await fetchUsdaFoodDetails(parsed.data.fdcId, apiKey);
       } catch (error) {
         throw apiError(502, error instanceof Error ? error.message : "USDA food details lookup failed");
       }
-      await writeLookupCache(db, "usda_fooddata_central_detail", lookupKey, "found", food, USDA_FOUND_LOOKUP_TTL_MS);
+      if (food.fdcId !== parsed.data.fdcId) throw apiError(502, "USDA returned a different food identifier.");
+      await writeLookupCache(db, "usda_fooddata_central_detail", lookupKey, "found", food, USDA_FOUND_LOOKUP_TTL_MS, new Date(fetchedAt));
     }
-    await persistUsdaFoodMapping(db, product.id, parsed.data.fdcId, food);
+    await persistUsdaFoodMapping(db, access, product.id, parsed.data.fdcId, food, fetchedAt, revision);
     return { detail: await loadProductDetail(db, access.householdId, product.id), cacheHit: Boolean(cached) };
   });
 }
@@ -313,7 +327,7 @@ export function registerProductCatalogRoutes(
 
     let barcode: string;
     try {
-      barcode = normalizeGtin(parsed.data.barcode, parsed.data.barcodeType);
+      barcode = globalGtin(parsed.data.barcode, parsed.data.barcodeType);
     } catch (error) {
       throw apiError(400, error instanceof Error ? error.message : "Invalid barcode");
     }
@@ -322,6 +336,8 @@ export function registerProductCatalogRoutes(
     try {
       lookup = await lookupExactProduct(db, barcode);
     } catch (error) {
+      if (error instanceof ProductIdentityError) throw error;
+      if (error instanceof Error && "statusCode" in error && error.statusCode === 409) throw error;
       throw apiError(502, error instanceof Error ? error.message : "Open Food Facts lookup failed");
     }
     const product = lookup.persistedProduct;

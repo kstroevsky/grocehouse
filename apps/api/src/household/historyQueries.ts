@@ -1,8 +1,7 @@
-import { convertQuantity, type PriceBasis, type QuantityConversionEdge } from "@groceries/domain";
+import type { PriceBasis, QuantityConversionEdge } from "@groceries/domain";
 import type { DatabaseSession } from "../db/client.js";
-import { loadEffectiveEnrichmentFields } from "../products/effectiveEnrichment.js";
+import { NUTRIENTS, loadNutrition, nutritionContribution } from "../products/nutritionEvidence.js";
 import {
-  NUTRIENTS,
   type NutrientSnapshot,
   type PreparationEvidenceSnapshot,
 } from "../preparations/preparationEvidence.js";
@@ -173,24 +172,6 @@ function availableNutritionAccumulator(): AvailableNutritionAccumulator {
       status: "exact" as const,
     }])),
   };
-}
-
-function finiteNumber(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string") {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return undefined;
-}
-
-function nutrimentValue(nutriments: Record<string, unknown> | undefined, aliases: readonly string[]): number | undefined {
-  if (!nutriments) return undefined;
-  for (const alias of aliases) {
-    const value = finiteNumber(nutriments[alias]);
-    if (value !== undefined) return value;
-  }
-  return undefined;
 }
 
 function recordAvailableNutrition(
@@ -757,11 +738,10 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
       ORDER BY lot.id`,
     [householdId],
   );
-  const nutrimentFields = await loadEffectiveEnrichmentFields(
+  const nutrimentFields = await loadNutrition(
     db,
     householdId,
     pantryResult.rows.map((row) => row.product_id),
-    "nutriments",
   );
   const conversionResult = await db.query<{
     product_id: string;
@@ -807,28 +787,11 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
       continue;
     }
 
-    const nutrimentFieldValue = nutrimentFields.get(row.product_id)?.value_json;
-    const nutriments = typeof nutrimentFieldValue === "string"
-      || (nutrimentFieldValue !== null && typeof nutrimentFieldValue === "object" && !Array.isArray(nutrimentFieldValue))
-      ? jsonValue<Record<string, unknown>>(nutrimentFieldValue as Record<string, unknown> | string)
-      : undefined;
-    const mass = convertQuantity(
-      { value: remaining, unit: row.normalized_unit },
-      "g",
-      conversionEdges.get(row.product_id) ?? [],
-    );
-    const totals = Object.fromEntries(NUTRIENTS.map((nutrient) => {
-      const per100g = nutrimentValue(nutriments, nutrient.aliases);
-      const known = per100g !== undefined && mass.output !== undefined;
-      const status: NutritionStatus = known ? mass.status : "incomplete";
-      const knownValue = known ? per100g * mass.output!.value / 100 : 0;
-      return [nutrient.key, {
-        value: status === "incomplete" ? null : knownValue,
-        knownValue,
-        unit: nutrient.unit,
-        status,
-      }];
-    })) as PreparationEvidenceSnapshot["nutrition"]["totals"];
+    const { nutrients } = nutritionContribution(nutrimentFields.get(row.product_id),
+      { value: remaining, unit: row.normalized_unit }, conversionEdges.get(row.product_id) ?? []);
+    const totals = Object.fromEntries(nutrients.map(({ key, value, status, unit }) =>
+      [key, { value, knownValue: value ?? 0, unit, status }],
+    )) as PreparationEvidenceSnapshot["nutrition"]["totals"];
     const status = NUTRIENTS.reduce<NutritionStatus>(
       (current, nutrient) => combineNutritionStatus(current, totals[nutrient.key].status),
       "exact",

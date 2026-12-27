@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Database } from "../../db/client.js";
+import { productNutritionSchema } from "@groceries/contracts";
+import { buildPreparationEvidenceSnapshot } from "../preparationEvidence.js";
 import { createTestServer } from "../../testing/testServer.js";
 
 const householdId = "household:prepared-dishes";
@@ -42,6 +44,7 @@ async function addNutrition(db: Database) {
      ) VALUES('enrichment:prepared-flour:nutriments','product:prepared-flour','nutriments',$1::jsonb,
               'openfoodfacts','prepared-flour','2026-11-20T11:00:00.000Z',0.95,false)`,
     [JSON.stringify({
+      nutrition_data_per: "100g",
       energy_kcal_100g: 364,
       proteins_100g: 10,
       fat_100g: 1,
@@ -799,11 +802,11 @@ test("available pantry nutrition keeps exact, estimated, and missing ordinary-lo
   });
   await db.query(
     `INSERT INTO enrichment_fields(
-       id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override
+       id, product_id, field_name, value_json, provider, provider_record_id, fetched_at, confidence, user_override, household_id
      ) VALUES
-       ('enrichment:prepared-estimated:nutriments','product:prepared-estimated','nutriments',$1::jsonb,'manual','estimated','2026-11-27T12:00:00.000Z',1,false),
-       ('enrichment:prepared-missing:nutriments','product:prepared-missing','nutriments',$1::jsonb,'manual','missing','2026-11-27T12:00:00.000Z',1,false)`,
-    [nutriments],
+       ('enrichment:prepared-estimated:nutriments','product:prepared-estimated','nutriments',$1::jsonb,'manual',$2,'2026-11-27T12:00:00.000Z',1,true,$2),
+       ('enrichment:prepared-missing:nutriments','product:prepared-missing','nutriments',$1::jsonb,'manual',$2,'2026-11-27T12:00:00.000Z',1,true,$2)`,
+    [nutriments, householdId],
   );
   await db.query(
     `INSERT INTO product_conversion_edges(
@@ -849,6 +852,7 @@ test("available pantry nutrition suppresses conflicting provider facts until a u
      ) VALUES('enrichment:prepared-flour:nutriments-conflict','product:prepared-flour','nutriments',$1::jsonb,
               'conflicting-provider','prepared-flour-conflict','2026-11-21T11:00:00.000Z',0.9,false)`,
     [JSON.stringify({
+      nutrition_data_per: "100g",
       energy_kcal_100g: 400,
       proteins_100g: 12,
       fat_100g: 2,
@@ -1009,4 +1013,47 @@ test("prepared dish writes reject stale quantities and non-household meal assign
       WHERE client_operation_id IN ('prepared-stale-meal-0001','prepared-foreign-meal-0001','prepared-stale-close-0001')`,
   );
   assert.equal(failedOperations.rows[0]?.count, 0);
+});
+
+test("product decisions, pantry and cooking agree on partial panels, conflicts and volume", async context => {
+  const { app, db } = await createTestServer();
+  context.after(() => app.close());
+  await seed(db);
+  const product = "product:prepared-flour";
+  const lotId = "lot:prepared-flour";
+  await db.query(`INSERT INTO enrichment_fields
+    (id,product_id,field_name,value_json,provider,provider_record_id,fetched_at,household_id) VALUES
+    ('panel-a',$1,'nutriments','{"nutrition_data_per":"100g","proteins_100g":5,"fat_100g":1}','openfoodfacts','a',now(),NULL),
+    ('panel-b',$1,'nutriments','{"proteins_100g":5}','stocktake_label','b',now(),$2)`, [product, householdId]);
+  async function check(unit: "g" | "ml", quantity: number, protein: number, fat: number | null) {
+    const response = await app.inject({ method: "GET", url: "/products/" + encodeURIComponent(product), headers: headers() });
+    assert.equal(response.statusCode, 200, response.body);
+    const panel = productNutritionSchema.parse(response.json().detail.nutrition);
+    assert.equal(panel.basisUnit, unit);
+    assert.equal(panel.components.find(n => n.key === "proteinG")?.per100, unit === "ml" ? 3.2 : 5);
+    assert.equal(panel.components.find(n => n.key === "fatG")?.per100, fat);
+    const stats = await app.inject({ method: "GET", url: "/history/statistics", headers: headers() });
+    assert.equal(stats.statusCode, 200, stats.body);
+    const pantry = stats.json().statistics.availableNutrition;
+    assert.equal(pantry.status, "incomplete");
+    const batch = await buildPreparationEvidenceSnapshot(db, householdId, [{ lotId, quantity, unit }], { quantity, unit });
+    for (const [key, expected] of [["proteinG", protein], ["fatG", fat]] as const) {
+      const current = pantry.nutrients.find((n: { key: string }) => n.key === key);
+      assert.equal(current.value, expected);
+      assert.equal(current.knownValue, expected ?? 0);
+      assert.deepEqual(batch.nutrition.totals[key], {
+        value: expected, knownValue: expected ?? 0, unit: "g", status: expected === null ? "incomplete" : "exact",
+      });
+    }
+    assert.deepEqual(batch.nutrition.inputs[0]?.sources, panel.sources);
+    return panel;
+  }
+  await check("g", 100, 5, 1);
+  await db.query(`UPDATE enrichment_fields SET value_json='{"proteins_100g":5,"fat_100g":2}' WHERE id='panel-b'`);
+  const disputed = await check("g", 100, 5, null);
+  assert.equal(disputed.components.find(n => n.key === "fatG")?.decision, "conflict");
+  await db.query("DELETE FROM enrichment_fields WHERE id='panel-a'");
+  await db.query(`UPDATE enrichment_fields SET value_json='{"basis":{"kind":"per_quantity","value":100,"unit":"ml","printedText":"100 ml"},"proteins_g":3.2}' WHERE id='panel-b'`);
+  await db.query("UPDATE stock_lots SET normalized_unit='ml', acquired_quantity=250, remaining_quantity=250 WHERE id=$1", [lotId]);
+  await check("ml", 250, 8, null);
 });

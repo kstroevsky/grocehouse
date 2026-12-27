@@ -24,7 +24,7 @@ export async function createFastifyApiApp(db: Database, options: FastifyApiAppOp
   app.get("/health", async () => apiHealthStatus(db.kind));
   app.get("/ready", async (_request, reply) => {
     const readiness = await apiReadinessStatus(db, options.requiredMigrationNames);
-    return reply.code(readiness.statusCode).send(readiness.body);
+    return reply.header("cache-control", "no-store").code(readiness.statusCode).send(readiness.body);
   });
   registerP1Routes(app, db, options.routeDependencies);
   app.addHook("onClose", async () => db.close());

@@ -1,4 +1,5 @@
 import type { ReceiptDraft, ReceiptLineCandidate, ReceiptLineRole, SourceRegion } from "../shared/model.js";
+import { parsePackageLabel } from "../products/packageQuantity.js";
 import { provisionalProductId } from "../products/productIdentity.js";
 
 export interface NormalizedReceiptOcrObservation {
@@ -131,35 +132,9 @@ function sourceRegion(observation: NormalizedReceiptOcrObservation): SourceRegio
   };
 }
 
-function packageEvidence(rawText: string): ReceiptLineCandidate["packageQuantity"] {
-  const multipack = rawText.match(/(\d+)\s*[xX]\s*(\d+(?:[,.]\d+)?)\s*(ml|l|g|kg)\b/i);
-  if (multipack) {
-    const countText = multipack[1];
-    const quantityText = multipack[2];
-    const unitText = multipack[3];
-    if (!countText || !quantityText || !unitText) return undefined;
-    return {
-      value: Number(countText) * Number(quantityText.replace(",", ".")),
-      unit: unitText.toLowerCase() as "ml" | "l" | "g" | "kg",
-    };
-  }
-  const single = rawText.match(/(\d+(?:[,.]\d+)?)\s*(ml|l|g|kg)\b/i);
-  if (!single) return undefined;
-  const quantityText = single[1];
-  const unitText = single[2];
-  if (!quantityText || !unitText) return undefined;
-  return {
-    value: Number(quantityText.replace(",", ".")),
-    unit: unitText.toLowerCase() as "ml" | "l" | "g" | "kg",
-  };
-}
-
-// Keep even malformed package evidence in the weight-conflict check above
-// the draft layer. Never publish a trailing fragment such as "0G" in "850G0G".
-function packageQuantity(rawText: string): ReceiptLineCandidate["packageQuantity"] {
-  if (/\d(?:ml|kg|l|g)\d/i.test(rawText)) return;
-  const pack = packageEvidence(rawText);
-  return pack && Number.isFinite(pack.value) && pack.value > 0 ? pack : undefined;
+// A malformed pack can still contradict a separate weight observation.
+function hasPackageEvidence(rawText: string): boolean {
+  return /\d\s*(?:ml|l|g|kg)\b/i.test(rawText);
 }
 
 function parsedCaptureTime(value?: string): string {
@@ -600,7 +575,7 @@ function parseReceiptLines(observations: NormalizedReceiptOcrObservation[], pric
         throw new Error("Unverified quantity continuation");
       }
       if (weight) {
-        if (line.priceBox.y !== weight.priceY || packageEvidence(line.rawText)) {
+        if (line.priceBox.y !== weight.priceY || hasPackageEvidence(line.rawText)) {
           throw new Error("Conflicting weight or paid row");
         }
         line.grams = weight.grams;
@@ -744,7 +719,7 @@ function buildOcrDraft(
       paidAmount: amount,
       acquisitionQuantity: mass ?? (line.role === "stock" && (!columnReview || line.explicitCount !== undefined)
         ? { value: line.explicitCount ?? 1, unit: "piece" } : undefined),
-      packageQuantity: line.role === "stock" ? packageQuantity(line.rawText) : undefined,
+      packageQuantity: line.role === "stock" ? parsePackageLabel(line.rawText, "receipt")?.total : undefined,
       explicitCount: line.explicitCount,
       productId,
       priceBasis: mass ? { kind: "mass", paid: amount, quantity: mass }

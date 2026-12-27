@@ -1,4 +1,5 @@
 import type { ReceiptLineCandidate } from "@groceries/domain";
+import { globalGtin } from "@groceries/contracts";
 import type { ReceiptPriceCheckCommand, ReviewedReceiptRole, ReceiptLineQuantityCorrection, ReceiptReviewControlPressAction } from "@groceries/contracts";
 import type {
   ExternalProductCandidate,
@@ -213,6 +214,8 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
   ): Promise<void> {
     const context = activeContext(runtime);
     if (!context) return;
+    // Keep the scanner payload intact for replay, but do not queue an unusable lookup.
+    globalGtin(barcode, barcodeType);
     const result = await runtime.queue.queueProductLookup("receipt_barcode_lookup", {
       draftId: context.draftId,
       lineId: line.id,

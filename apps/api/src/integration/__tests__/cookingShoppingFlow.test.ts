@@ -89,6 +89,7 @@ async function addPurchaseBackedFlour(db: Database) {
     [
       flourProductId,
       JSON.stringify({
+        nutrition_data_per: "100g",
         energy_kcal_100g: 364,
         proteins_100g: 10,
         fat_100g: 1,
