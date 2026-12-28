@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { cancelHouseholdInvitation, fetchHouseholdMembers, inviteHouseholdMember, type HouseholdMember, type PendingInvitation } from "../api";
+import { ApiRequestError, fetchOtherSessions, signOutOtherSessions, type OtherSessionReview,
+  cancelHouseholdInvitation, fetchHouseholdMembers, inviteHouseholdMember, type HouseholdMember, type PendingInvitation } from "../api";
 import { StatusBar } from "expo-status-bar";
 import { AppState, Pressable, ScrollView, Share, Text, TextInput, View } from "react-native";
 import { Button } from "../ui/appControls";
@@ -7,6 +8,7 @@ import { styles } from "../ui/appStyles";
 
 export function HouseholdTransferScreen(props: {
   memberId: string;
+  authenticated?: boolean;
   expiresAt?: string;
   busy: boolean;
   message: string | null;
@@ -124,6 +126,8 @@ export function HouseholdTransferScreen(props: {
           ) : null}
         </View>
 
+        {props.authenticated ? <OtherSessions disabled={busy} /> : null}
+
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>Export</Text>
           <Text style={styles.note}>
@@ -152,6 +156,57 @@ export function HouseholdTransferScreen(props: {
         {props.message ? <Text selectable style={styles.success}>{props.message}</Text> : null}
         {props.error ? <Text style={styles.error}>{props.error}</Text> : null}
       </ScrollView>
+    </View>
+  );
+}
+
+function OtherSessions({ disabled }: { disabled: boolean }) {
+  const [review, setReview] = useState<OtherSessionReview | null>(null);
+  const [working, setWorking] = useState(false);
+  const [message, setMessage] = useState("");
+  async function check() {
+    setWorking(true);
+    setMessage("");
+    try {
+      const current = await fetchOtherSessions();
+      if (current.count === 0) setMessage("You have no other active sessions in this household.");
+      else setReview(current);
+    } catch {
+      setMessage("Could not check sessions. Connect to the server and try again.");
+    } finally {
+      setWorking(false);
+    }
+  }
+
+  async function confirm() {
+    if (!review || working) return;
+    setWorking(true);
+    try {
+      await signOutOtherSessions(review);
+      setMessage("Signed out the reviewed sessions. This session is still active.");
+    } catch (error) {
+      setMessage(error instanceof ApiRequestError && error.status === 412
+        ? "Your sessions changed. Check again before signing out."
+        : "Sign-out could not be confirmed. Check your sessions again.");
+    } finally {
+      setReview(null);
+      setWorking(false);
+    }
+  }
+
+  return (
+    <View style={styles.card}>
+      <Text style={styles.sectionTitle}>My other sessions</Text>
+      <Text style={styles.note}>Only your access to this household is affected. Offline data stays on each phone.</Text>
+      {review ? <>
+        <Text style={styles.warningText}>End {review.count} other {review.count === 1 ? "session" : "sessions"}? This session stays active.</Text>
+        <Button label="Sign out my other sessions" disabled={disabled || working} onPress={() => void confirm()} />
+        <Button label="Keep sessions" secondary disabled={working} onPress={() => setReview(null)} />
+      </> : <>
+        {message ? <Text accessibilityLiveRegion="polite" style={styles.note}>{message}</Text> : null}
+        <Button label="Check other sessions" secondary disabled={disabled || working} onPress={() => void check()} />
+      </>}
+      <Text style={styles.note}>If another phone uses this same token, ask the operator to revoke all access for your member account.</Text>
     </View>
   );
 }

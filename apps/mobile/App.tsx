@@ -1929,6 +1929,7 @@ function HouseholdApp(props: {
 
   if (screen === "transfer") {
     return <HouseholdTransferScreen
+      authenticated={props.identity.kind === "session"}
       memberId={access.memberId}
       expiresAt={props.identity.kind === "session" ? props.identity.session.expiresAt : undefined}
       busy={actionFeedback.busy}

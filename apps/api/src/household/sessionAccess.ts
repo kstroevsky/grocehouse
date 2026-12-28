@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import type { DatabaseSession } from "../db/client.js";
+import type { Database, DatabaseSession } from "../db/client.js";
 import type { AccessContext } from "./accessContext.js";
 
 export function householdSessionTokenHash(token: string): string {
@@ -76,4 +76,42 @@ export async function resolveHouseholdSession(
     memberId: row.member_id,
     ...(row.expires_at ? { expiresAt: new Date(row.expires_at).toISOString() } : {}),
   };
+}
+
+// Lock every reviewed row in the same order, including the caller. Competing
+// sign-outs cannot leave two phones each revoking the other one's session.
+async function sessionSnapshot(db: DatabaseSession, token: string, lock: boolean) {
+  const current = householdSessionTokenHash(token);
+  const { rows } = await db.query<{ token_hash: string }>(
+    `SELECT s.token_hash FROM household_sessions s
+       JOIN household_sessions caller ON caller.household_id=s.household_id AND caller.member_id=s.member_id
+      WHERE caller.token_hash=$1 AND s.revoked_at IS NULL
+        AND (s.expires_at IS NULL OR s.expires_at > now())
+      ORDER BY s.token_hash ${lock ? "FOR UPDATE OF s" : ""}`,
+    [current],
+  );
+  if (!rows.some(row => row.token_hash === current)) return null;
+  const others = rows.map(row => row.token_hash).filter(hash => hash !== current);
+  // Bind the review to the caller and the exact set, even if the count stays unchanged.
+  const revision = createHash("sha256").update(JSON.stringify([current, ...others])).digest("hex");
+  return { others, revision };
+}
+
+export async function reviewOtherSessions(db: DatabaseSession, token: string) {
+  const snapshot = await sessionSnapshot(db, token, false);
+  return snapshot && { count: snapshot.others.length, revision: snapshot.revision };
+}
+
+export async function revokeOtherSessions(db: Database, token: string, revision: string) {
+  return db.transaction(async tx => {
+    const snapshot = await sessionSnapshot(tx, token, true);
+    if (!snapshot) return null;
+    if (snapshot.revision !== revision) return "stale";
+    // A concurrent new login after the snapshot must never join this update.
+    const result = await tx.query(
+      "UPDATE household_sessions SET revoked_at=now() WHERE token_hash=ANY($1::text[]) AND revoked_at IS NULL RETURNING 1",
+      [snapshot.others],
+    );
+    return { revoked: result.rows.length };
+  });
 }

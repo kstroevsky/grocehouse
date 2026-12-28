@@ -43,3 +43,24 @@ export async function fetchHouseholdSnapshot(revision?: string): Promise<Househo
   const query = revision ? `?revision=${encodeURIComponent(revision)}` : "";
   return (await requestJson<{ sync: HouseholdSnapshotSync }>(`/household/snapshot${query}`)).sync;
 }
+
+export interface OtherSessionReview {
+  count: number;
+  revision: string;
+}
+
+export async function fetchOtherSessions(): Promise<OtherSessionReview> {
+  const result = await requestJson<OtherSessionReview>("/session/others");
+  if (!Number.isSafeInteger(result?.count) || result.count < 0 ||
+    typeof result.revision !== "string" || !/^[a-f0-9]{64}$/.test(result.revision)) {
+    throw new Error("Invalid session review");
+  }
+  return result;
+}
+
+export async function signOutOtherSessions(review: OtherSessionReview): Promise<void> {
+  const result = await requestJson<{ revoked: number }>("/session/others", {
+    method: "DELETE", headers: { "If-Match": `"${review.revision}"` },
+  });
+  if (result?.revoked !== review.count) throw new Error("Sign-out could not be confirmed");
+}

@@ -118,6 +118,18 @@ try {
   const identities = await Promise.all([first, outside, second].map(token => send("/session", { token })));
   assert.deepEqual(identities.map(item => item.memberId), ["member:legacy", "outside", "second"]);
 
+  const spare = await session("second");
+  const sessions = await send("/session/others", { token: second });
+  assert.equal(sessions.count, 1);
+  const endOthers = await runtime.dispatchFetch("https://localhost/session/others", {
+    method: "DELETE", headers: { authorization: "Bearer " + second, "if-match": `"${sessions.revision}"` },
+  });
+  assert.equal(endOthers.status, 200);
+  assert.deepEqual(await endOthers.json(), { revoked: 1 });
+  await send("/pantry", { token: spare, status: 401 });
+  assert.equal((await send("/session/others", { token: second })).count, 0);
+  console.log("PASS reviewed sign-out keeps the calling session active");
+
   const invitation = await issueInvitation(db, { householdId: "household:legacy", memberId: "second" }, 1);
   const invitePreview = await send("/session/invitation", { token: invitation.code, method: "POST" });
   assert.equal(invitePreview.memberName, "Second");

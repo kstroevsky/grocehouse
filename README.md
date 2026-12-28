@@ -104,6 +104,12 @@ pnpm --filter @groceries/api household:set-owner -- home-a member-alex
 
 Changing owners cancels the former owner’s outstanding invitation. Cancellation cannot remove someone who has already joined. Contact the operator for device recovery and session revocation.
 
+### Sign out other sessions
+
+From a trusted signed-in phone, open **Kitchen → Household → Check other sessions**. Review the count and choose **Sign out my other sessions** or **Keep sessions**. A change to the reviewed sessions requires another check. If a reply is lost, check again to see what remains active.
+
+The action revokes only your other active sessions in this household. It keeps this session, other household members, invitations and your access to other households unchanged. Phones using the same token share one session. If a lost phone uses that token, if you have no trusted session left, or if an invitation may have leaked, use [operator recovery](#operator-managed-household-access). Revocation blocks future authenticated server requests. It cannot erase local data or prevent previously enabled offline startup while a cached session remains unexpired.
+
 ### Operator-managed household access
 
 Use a migrated database and a trusted operator terminal. Set `DATABASE_URL` to the intended direct database before running these commands. The examples create a new home and two distinct members. Use unique IDs, even when two people share a display name.
@@ -119,7 +125,7 @@ Creating a household also enrolls its first member. Duplicate identifiers and mi
 On the phone, paste the code in **Connect household**, choose **Review invitation**, check the household and member names, then select **Join household**. Check **Kitchen → Household → Show members** for the roster. A code expires after 24 hours. The last argument above sets the resulting device session lifetime in hours (1–720). Direct issuance through `pnpm --filter @groceries/api session:issue -- home-a member-alex 24` remains available for older clients.
 
 - To withdraw an unused invitation, run `pnpm --filter @groceries/api household:cancel-invite -- home-a member-alex`. Existing sessions keep working. Issuing another invitation also replaces a pending one.
-- If a code may already have been used or a phone is lost, run `pnpm --filter @groceries/api session:revoke-member -- home-a member-alex`. This cancels pending invitations and revokes all active sessions for that member in that household. Reissue access for trusted devices. Membership and history remain intact.
+- If a code may already have been used or a member needs all sessions revoked, run `pnpm --filter @groceries/api session:revoke-member -- home-a member-alex`. This cancels pending invitations and revokes all active sessions for that member in that household. Reissue access for trusted devices. Membership and history remain intact.
 
 Revocation cannot wipe offline data or invalidate legacy development headers. Use authenticated sessions on shared deployments.
 

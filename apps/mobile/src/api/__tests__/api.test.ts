@@ -27,6 +27,8 @@ import {
   fetchRecipeVersionGraph,
   fetchRecipes,
   fetchHouseholdMembers,
+  fetchOtherSessions,
+  signOutOtherSessions,
   fetchHouseholdTransferExportChunk,
   fetchHouseholdTransferImport,
   fetchHouseholdStatistics,
@@ -1527,4 +1529,20 @@ test("HEIC originals precede the processing copy so older image endpoints reject
       { name: "file", value: { uri, name: "processed.jpg", type: "image/jpeg" } },
     ]);
   }));
+});
+
+test("session sign-out sends the exact reviewed revision and checks the result", async () => {
+  const review = { count: 2, revision: "a".repeat(64) };
+  await withFetch(({ init }) => jsonResponse(init?.method === "DELETE" ? { revoked: 2 } : review), async requests => {
+    await signOutOtherSessions(await fetchOtherSessions());
+    assert.equal(requests.length, 2);
+    for (const req of requests) assert.equal(requestUrl(req).pathname, "/session/others");
+    assert.equal(requests[1]!.init?.method, "DELETE");
+    assert.equal(requestHeaders(requests[1]!).get("if-match"), `"${review.revision}"`);
+    assert.equal(requests[1]!.init?.body, undefined);
+  });
+  await withFetch(() => jsonResponse({ count: -1, revision: "broken" }), async () => {
+    await assert.rejects(fetchOtherSessions(), /Invalid session review/);
+    await assert.rejects(signOutOtherSessions(review), /could not be confirmed/);
+  });
 });

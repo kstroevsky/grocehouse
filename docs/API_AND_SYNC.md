@@ -247,6 +247,14 @@ Run actual backend contract and mobile consumer tests, and check generated-code 
 
 Primary references: https://spec.openapis.org/oas/ · https://api-security.owasp.org/editions/2023/en/0x11-t10/ · https://docs.expo.dev/guides/authentication/ · https://reactnative.dev/docs/security
 
+## Review and revoke other sessions
+
+Authenticated clients call `GET /session/others` for the count of other active sessions belonging to the caller in this household. The response includes an opaque revision and matching quoted ETag. Neither tokens nor stored token hashes appear in the response. Both routes require bearer authentication and disable HTTP caching.
+
+On explicit confirmation send `DELETE /session/others` with that quoted revision in `If-Match`. The server locks the active sessions in a stable order and checks the caller and reviewed set again. Missing or malformed preconditions return 428. Stale reviews return 412 even when the count has stayed the same. The update targets only the reviewed rows. A new login after the snapshot remains valid.
+
+This online action is never queued for automatic replay. On timeout, check the current count before making a new decision. An owner has the same self-service scope as a standard member. For a shared token or loss of the last trusted session, use [operator recovery](../README.md#operator-managed-household-access).
+
 ## One-time household invitations
 
 Apply migrations through 035 before updating the API. [Operator invitations](../README.md#operator-managed-household-access) target an existing membership. [Owner invitations](../README.md#invite-a-new-household-member) target a new person. Only a signed-in owner can issue them. Ownership is server-local and excluded from portable transfers. Existing households have no implicit owner.
