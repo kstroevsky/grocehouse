@@ -293,6 +293,7 @@ export interface PurchaseDetail {
     method: "manual" | "manual-recovery" | "android" | "image";
     parserProvider: string | null;
     parserVersion: string | null;
+    original?: { sha256: string; sizeBytes: number; contentType: "image/heic" };
     upload?: { sha256: string; contentType: "image/png" | "image/jpeg"; sizeBytes: number };
   };
   purchase: PurchaseItem & { currency: "EUR" };

@@ -1,3 +1,4 @@
+import { receiptOriginalDigest } from "@groceries/contracts";
 import { matchesNativeIntake } from "../receipts/intake/createNativeReceiptSubmission";
 import {
   ApiRequestError,
@@ -211,14 +212,22 @@ export function createMobileReplayTransport(
     confirmPurchase: ({ draftId, reviewRevision, productMatchRevision, lineIds, operationId, eventAt }) =>
       confirmDraft({ id: draftId, reviewRevision, productMatchRevision }, operationId, lineIds, eventAt),
     createReceiptDraft: async ({ sessionId, uri, originalName, nativeSubmission, operationId, attempts }) => {
-      if (attempts > 0 && nativeSubmission) {
+      const originalDigest = receiptOriginalDigest(uri);
+      if (attempts > 0 && (nativeSubmission || originalDigest)) {
         const intake = await (overrides.fetchReceiptIntakeStatus ?? fetchReceiptIntakeStatus)(sessionId)
           .catch((error: unknown) => {
             if (error instanceof ApiRequestError && error.status === 404) return null;
             throw error;
           });
-        if (intake) {
-          if (intake.intakeId !== sessionId || !matchesNativeIntake(nativeSubmission, intake)) {
+        if (intake && (intake.intakeId !== sessionId || intake.originalSha256 !== originalDigest)) {
+          throw new InvalidOutboxOperationError("Accepted receipt original differs from queued evidence");
+        }
+        if (intake && !nativeSubmission) {
+          const accepted = await retryAcceptedIntake(sessionId);
+          if (accepted) return accepted;
+        }
+        if (intake && nativeSubmission) {
+          if (!matchesNativeIntake(nativeSubmission, intake)) {
             throw new InvalidOutboxOperationError("Accepted receipt differs from queued native evidence");
           }
           if (intake.state === "failed") throw new InvalidOutboxOperationError("Native receipt needs manual recovery");
@@ -228,11 +237,11 @@ export function createMobileReplayTransport(
           return draft;
         }
       }
-      if (attempts > 0 && !nativeSubmission) {
+      if (attempts > 0 && !nativeSubmission && !originalDigest) {
         const acceptedDraft = await retryAcceptedIntake(sessionId);
         if (acceptedDraft) return acceptedDraft;
       }
-      if (!receiptSourceAvailable(uri)) {
+      if (!receiptSourceAvailable(uri) || (originalDigest && !receiptSourceAvailable(uri + ".heic"))) {
         throw new InvalidOutboxOperationError(`Retained media for queued operation ${operationId} is no longer available`);
       }
       if (nativeSubmission) {

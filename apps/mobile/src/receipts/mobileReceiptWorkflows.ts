@@ -110,11 +110,11 @@ export interface MobileReceiptWorkflowState {
   setScreen(screen: "intake" | "review" | "kitchen"): void;
   receiptSourceAvailable: import("./intake/receiptIntakeWorkflow").ReceiptIntakeWorkflowRuntime["receiptSourceAvailable"];
   matchesAcceptedReceiptSource: import("./intake/receiptIntakeWorkflow").ReceiptIntakeWorkflowRuntime["matchesAcceptedReceiptSource"];
-  normalizeReceiptImage(source: { uri: string; originalName: string }, preserveSupportedBytes?: boolean): Promise<{ uri: string; originalName: string }>;
+  normalizeReceiptImage: typeof import("./intake/receiptSource").normalizeReceiptImageSource;
   recognizeReceiptImage?(uri: string): Promise<NativeReceiptOcrResult>;
   digestReceiptSource?(uri: string): { sha256: string; sizeBytes: number; contentType: "image/png" | "image/jpeg" };
   releaseNormalizedReceiptImage(uri: string): void;
-  retainReceiptSource(source: { uri: string; name: string }): { uri: string; name: string };
+  retainReceiptSource: typeof import("./intake/receiptSource").retainReceiptSource;
   releaseReceiptSource(uri: string): void;
   retainRecoveryPhotoSource(
     source: { uri: string; originalName: string },

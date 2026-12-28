@@ -1,4 +1,4 @@
-import { nativeReceiptCommandSchema } from "@groceries/contracts";
+import { nativeReceiptCommandSchema, receiptOriginalDigest } from "@groceries/contracts";
 import { Directory, File, Paths } from "expo-file-system";
 import { NativeModules } from "react-native";
 import {
@@ -248,16 +248,18 @@ function writePendingMediaObject(
   operation: HouseholdTransferPendingOperation,
   kind: HouseholdTransferPendingMediaKind,
   write: (text: string) => void,
+  originalDigest?: string,
 ): void {
   const { uri, payload } = pendingMediaPayload(operation);
-  const file = new File(uri);
+  const file = new File(originalDigest ? uri + ".heic" : uri);
+  const operationId = originalDigest ? `original:${operation.operationId}` : operation.operationId;
   const expectedSizeBytes = file.size;
   if (!file.exists || !Number.isSafeInteger(expectedSizeBytes) || expectedSizeBytes <= 0) {
     throw new Error(`Pending operation ${operation.operationId} retained media is unavailable`);
   }
 
   const digest = createSha256Digest();
-  write(JSON.stringify({ operationId: operation.operationId, kind }).slice(0, -1) + ',"bytesBase64":"');
+  write(JSON.stringify({ operationId, kind }).slice(0, -1) + ',"bytesBase64":"');
   const handle = file.open();
   let sizeBytes = 0;
   let remainder = new Uint8Array(0);
@@ -289,7 +291,8 @@ function writePendingMediaObject(
   }
 
   const sha256 = digest.hex();
-  if (kind === "receipt_native_create") verifyNativeMedia(payload, sha256, sizeBytes);
+  if (originalDigest && originalDigest !== sha256) throw new Error("The HEIC original changed before export");
+  if (!originalDigest && kind === "receipt_native_create") verifyNativeMedia(payload, sha256, sizeBytes);
   write(`",${JSON.stringify({ sha256, sizeBytes }).slice(1)}`);
 }
 
@@ -348,6 +351,11 @@ async function stageExportWithPendingMedia(
         if (!first) write(",");
         first = false;
         writePendingMediaObject(operation, operation.kind, write);
+        const original = operation.kind !== "receipt_recovery_photo_upload" && receiptOriginalDigest(pendingMediaPayload(operation).uri);
+        if (original) {
+          write(",");
+          writePendingMediaObject(operation, operation.kind, write, original);
+        }
       }
       write("]}}");
     } finally {
@@ -549,12 +557,23 @@ function materializePendingMedia(
       }
       const { payload, originalName } = pendingMediaPayload(operation);
       if (operation.kind === "receipt_native_create") verifyNativeMedia(payload, object.sha256, object.sizeBytes);
+      const digest = operation.kind !== "receipt_recovery_photo_upload" && receiptOriginalDigest(String(payload.uri));
+      const original = digest ? byOperationId.get(`original:${operation.operationId}`) : undefined;
+      if (digest && (!original || original.sha256 !== digest || original.kind !== operation.kind)) {
+        throw new Error("Transferred HEIC original missing or mismatched");
+      }
       const temporary = extractPendingMediaToFile(archive, object);
+      let originalFile: File | undefined;
       let materialized: ReturnType<typeof materializeTransferredReceiptSource> |
         ReturnType<typeof materializeTransferredRecoveryPhotoSource>;
       try {
+        if (original) {
+          originalFile = extractPendingMediaToFile(archive, original);
+          used.add(original.operationId);
+        }
         materialized = operation.kind !== "receipt_recovery_photo_upload"
           ? materializeTransferredReceiptSource({
+            ...(original && originalFile ? { original: { uri: originalFile.uri, sha256: original.sha256, sizeBytes: original.sizeBytes } } : {}),
             operationId: operation.operationId,
             sha256: object.sha256,
             originalName,
@@ -569,9 +588,9 @@ function materializePendingMedia(
             sourceUri: temporary.uri,
           });
       } finally {
-        if (temporary.exists) {
+        for (const file of [originalFile, temporary]) {
           try {
-            temporary.delete();
+            if (file?.exists) file.delete();
           } catch {
             // Cache cleanup can be retried on the next import.
           }

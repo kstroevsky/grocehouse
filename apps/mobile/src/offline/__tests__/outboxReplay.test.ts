@@ -229,6 +229,29 @@ test("native replay checks the accepted file identity before loading its review"
   assert.equal(reads, 1);
 });
 
+test("retry checks both receipt files before reconciling a lost response", async () => {
+  const sessionId = "paired-receipt";
+  const hash = "b".repeat(64);
+  let accepted: string | undefined;
+  let retries = 0;
+  const transport = createMobileReplayTransport({
+    fetchReceiptIntakeStatus: async () => ({ intakeId: sessionId, state: "completed", originalSha256: accepted }),
+    retryAcceptedReceiptIntake: async () => { retries++; return { id: "saved" }; },
+    receiptSourceAvailable: () => false,
+  });
+  const retry = () => transport.createReceiptDraft({
+    sessionId, originalName: "receipt.jpg", uri: `file:///receipt-sources/receipt-pair.heic-${hash}.jpg`,
+    operationId: "receipt-draft:" + sessionId, attempts: 1, eventAt: "2026-11-22T12:00:00.000Z",
+  });
+  await assert.rejects(retry(), InvalidOutboxOperationError);
+  accepted = "a".repeat(64);
+  await assert.rejects(retry(), InvalidOutboxOperationError);
+  assert.equal(retries, 0);
+  accepted = hash;
+  assert.deepEqual(await retry(), { id: "saved" });
+  assert.equal(retries, 1);
+});
+
 test("replayed receipt draft reconciles an accepted intake before preparing historical bytes", async () => {
   const events: string[] = [];
   const acceptedDraft = { id: "draft-existing" };

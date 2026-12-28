@@ -147,7 +147,7 @@ The independent pilot remains open. The [Worker configuration](../../apps/api/wr
 
 ### Receipt evidence and operator access
 
-Purchase and price history show the intake method and available upload identity. Image selection reports JPEG conversion. Saving a separate original and linking it to the processing copy across replay, transfer and restore remains open. See [API and sync](../API_AND_SYNC.md).
+Purchase and price history show the intake method and available upload identity. Image selection reports JPEG conversion. For recognized HEIC files, **Keep both** preserves the original and a JPEG processing copy. Synthetic tests cover offline transfer, replay and restoration into a separate database. Real HEIC selection, conversion, metadata consent and cross-device restore still require phone checks. Other converted formats remain derivative-only. See [API and sync](../API_AND_SYNC.md).
 
 The [operator workflow](../../README.md#operator-managed-household-access) creates a household with its first member, enrolls additional members and revokes a member’s active sessions within that household. The app shows membership and available session expiry. Self-service invitations, leaving a household and administration roles remain product decisions. Revocation does not erase offline data.
 

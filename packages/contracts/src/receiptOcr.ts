@@ -279,3 +279,9 @@ export function normalizeNativeReceiptOcr(
   });
   return { result, issues };
 }
+
+// A paired private processing file carries the expected digest across restarts.
+// The server uses this marker only to validate archive contents, never to read a URI.
+export function receiptOriginalDigest(uri: string): string | undefined {
+  return /\/receipt-sources\/(?:receipt-|transfer-)[^/]+\.heic-([a-f0-9]{64})\.jpg$/.exec(uri)?.[1];
+}

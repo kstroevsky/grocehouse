@@ -1566,6 +1566,20 @@ test("Transfer binds the pending native command to the original bytes and reject
     sizeBytes: nativeReceiptBytes.length, bytesBase64: nativeReceiptBytes.toString("base64"),
   };
   assert.deepEqual(decodeHouseholdTransferPendingMediaObjects([media], pending), [media]);
+  const original = Buffer.from("paired HEIC bytes");
+  const pairJson = canonicalJson({ sessionId, originalName: "receipt.png", nativeSubmission,
+    uri: `file:///documents/receipt-sources/receipt-pair.heic-${sha256(original)}.jpg` });
+  const paired = createHouseholdTransferPendingState(memberId, [{
+    ...operation, payloadJson: pairJson, payloadHash: pendingPayloadDigest(pairJson),
+  }]);
+  const companion = {
+    ...media, operationId: `original:${operation.operationId}`, sha256: sha256(original),
+    sizeBytes: original.length, bytesBase64: original.toString("base64"),
+  };
+  assert.equal(decodeHouseholdTransferPendingMediaObjects([media, companion], paired).length, 2);
+  assert.throws(() => decodeHouseholdTransferPendingMediaObjects([media], paired), /do not cover/);
+  assert.throws(() => decodeHouseholdTransferPendingMediaObjects([media, { ...companion, sha256: media.sha256 }], paired),
+    /original digest mismatch/);
   const other = Buffer.from("another receipt");
   assert.throws(() => decodeHouseholdTransferPendingMediaObjects([{
     ...media, sha256: sha256(other), sizeBytes: other.length, bytesBase64: other.toString("base64"),

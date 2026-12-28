@@ -43,7 +43,9 @@ function ReceiptEvidence({ detail }: { detail: PurchaseDetail }) {
           Uploaded {upload.contentType === "image/png" ? "PNG" : "JPEG"} · {upload.sizeBytes} bytes · SHA-256 {upload.sha256.slice(0, 12)}…
         </Text>
       ) : <Text style={styles.note}>Upload details unavailable</Text>}
-      <Text style={styles.note}>The uploaded image may be a converted copy.</Text>
+      {evidence.original ? (
+        <Text selectable style={styles.note}>HEIC original · {evidence.original.sizeBytes} bytes · SHA-256 {evidence.original.sha256.slice(0, 12)}…</Text>
+      ) : <Text style={styles.note}>The uploaded image may be a converted copy.</Text>}
     </View>
   );
 }

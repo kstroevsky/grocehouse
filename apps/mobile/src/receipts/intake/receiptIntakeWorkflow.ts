@@ -1,6 +1,6 @@
 import type { ReceiptLineCandidate } from "@groceries/domain";
 import { ReceiptIntakePendingError, type ReviewDraft, type ReceiptIntakeStatus } from "../../api";
-import { androidReceiptObservationSubmissionSchema, nativeReceiptCommandSchema, readAndroidItemPairs, readAndroidPaymentEvidence, readAndroidReceiptTotal, readAndroidSavings, readKilogramRows } from "@groceries/contracts";
+import { receiptOriginalDigest, androidReceiptObservationSubmissionSchema, nativeReceiptCommandSchema, readAndroidItemPairs, readAndroidPaymentEvidence, readAndroidReceiptTotal, readAndroidSavings, readKilogramRows } from "@groceries/contracts";
 import type { RecoveryCropRegion } from "./recoveryCrop";
 import type { NativeReceiptOcrResult } from "../../../modules/receipt-ocr/src/ReceiptOcr.types";
 import type {
@@ -171,11 +171,11 @@ export interface ReceiptIntakeWorkflowRuntime {
   createManualSession(evidence: ManualReceiptEvidence): Promise<ReceiptSessionRow>;
   createSession(source: { uri: string; name: string }): Promise<ReceiptSessionRow>;
   replaceSessionSource(sessionId: string, source: { uri: string; name: string }): Promise<ReceiptSessionRow>;
-  normalizeReceiptImage(source: { uri: string; originalName: string }, preserveSupportedBytes?: boolean): Promise<{ uri: string; originalName: string }>;
+  normalizeReceiptImage: typeof import("./receiptSource").normalizeReceiptImageSource;
   recognizeReceiptImage?(uri: string): Promise<NativeReceiptOcrResult>;
   digestReceiptSource?(uri: string): { sha256: string; sizeBytes: number; contentType: "image/png" | "image/jpeg" };
   releaseNormalizedReceiptImage(uri: string): void;
-  retainReceiptSource(source: { uri: string; name: string }): { uri: string; name: string };
+  retainReceiptSource: typeof import("./receiptSource").retainReceiptSource;
   releaseReceiptSource(uri: string): void;
   retainRecoveryPhotoSource(
     source: { uri: string; originalName: string },
@@ -205,6 +205,7 @@ export interface ReceiptIntakeWorkflowRuntime {
 }
 
 export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntime) {
+  const pairedNotice = "HEIC original and JPEG copy saved together for upload.";
   const conversionNotice = "Using a converted JPEG. Keep the original file separately.";
   async function normalizedReceiptSource(
     asset: ReceiptImageAsset,
@@ -216,8 +217,9 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
       originalName: asset.fileName ?? fallbackName,
     }, origin === "retained" || Boolean(runtime.recognizeReceiptImage));
     try {
-      const retained = runtime.retainReceiptSource({ uri: normalized.uri, name: normalized.originalName });
-      return { retained, converted: normalized.uri !== asset.uri };
+      const retained = runtime.retainReceiptSource({ uri: normalized.uri, name: normalized.originalName,
+        ...(normalized.original ? { original: normalized.original } : {}) });
+      return { retained, converted: normalized.uri !== asset.uri, paired: Boolean(normalized.original) };
     } finally {
       if (normalized.uri !== asset.uri) runtime.releaseNormalizedReceiptImage(normalized.uri);
     }
@@ -229,7 +231,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
       throw new Error("Finish the active manual purchase first.");
     }
     if (session?.pending_manual_recovery) throw new Error("Finish the queued manual recovery first.");
-    const { retained, converted } = await normalizedReceiptSource(asset, `receipt-${runtime.now()}.jpg`, origin);
+    const { retained, converted, paired } = await normalizedReceiptSource(asset, `receipt-${runtime.now()}.jpg`, origin);
     const previous = runtime.beginSessionTransition();
     let next: ReceiptSessionRow;
     try {
@@ -241,7 +243,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     }
     runtime.activateSession(next);
     await runtime.refreshLocal();
-    if (converted && runtime.activeSessionId() === next.id) runtime.setMessage(conversionNotice);
+    if (converted && runtime.activeSessionId() === next.id) runtime.setMessage(paired ? pairedNotice : conversionNotice);
   }
 
   async function recoverMissingDraft(session: ReceiptSessionRow): Promise<void> {
@@ -278,7 +280,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     const session = runtime.currentSession();
     if (!session || isManualReceiptSource(session.source_uri)) return;
     if (session?.pending_manual_recovery) throw new Error("Finish the queued manual recovery first.");
-    const { retained, converted } = await normalizedReceiptSource(asset, `receipt-${runtime.now()}.jpg`);
+    const { retained, converted, paired } = await normalizedReceiptSource(asset, `receipt-${runtime.now()}.jpg`);
     let next: ReceiptSessionRow;
     try {
       next = await runtime.replaceSessionSource(session.id, retained);
@@ -290,7 +292,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     runtime.releaseReceiptSource(session.source_uri);
     await runtime.refreshLocal();
     if (runtime.activeSessionId() === next.id) {
-      runtime.setMessage(converted ? `Receipt image restored. ${conversionNotice}` : "Receipt image restored");
+      runtime.setMessage(paired ? pairedNotice : converted ? `Receipt image restored. ${conversionNotice}` : "Receipt image restored");
     }
   }
 
@@ -429,6 +431,9 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     const intake = await runtime.fetchIntakeStatus(session.id);
     if (intake.intakeId !== session.id || (intake.state !== "failed" && !(intake.state === "completed" && intake.draftId))) {
       throw new Error("Manual recovery is available only after the server reports failed receipt analysis.");
+    }
+    if (intake.originalSha256 !== receiptOriginalDigest(session.source_uri)) {
+      throw new Error("The HEIC original differs from the accepted receipt.");
     }
     const operationId = `receipt-draft:${session.id}`;
     const image = await runtime.outboxOperation(operationId);

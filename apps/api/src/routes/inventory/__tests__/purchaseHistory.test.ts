@@ -82,6 +82,12 @@ test("purchase pages have a stable ID tie-break, preserve line totals, and isola
       method: "android", parserProvider: "android-mlkit-latin", parserVersion: "android-test",
       upload: { sha256: "a".repeat(64), contentType: "image/jpeg", sizeBytes: 12345 },
     });
+    await db.exec(`UPDATE receipt_sources SET kind='image-derivative' WHERE id='source-54';
+      INSERT INTO receipt_sources(id,household_id,kind,original_name,sha256,media_content_type,media_size_bytes,created_at)
+      VALUES('original:source-54','purchase-b','heic-original','private.heic',repeat('b',64),'image/heic',15000,now())`);
+    assert.equal((await readEvidence())?.original, undefined);
+    await db.exec("UPDATE receipt_sources SET household_id='purchase-a' WHERE id='original:source-54'");
+    assert.deepEqual((await readEvidence())?.original, { sha256: "b".repeat(64), contentType: "image/heic", sizeBytes: 15000 });
     await db.exec("UPDATE receipt_drafts SET parser_provider='manual-entry' WHERE id='draft-54'");
     assert.equal((await readEvidence())?.method, "manual-recovery");
     await db.exec("UPDATE receipt_sources SET media_size_bytes=NULL WHERE id='source-54'");

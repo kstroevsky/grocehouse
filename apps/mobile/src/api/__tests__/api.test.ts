@@ -1514,3 +1514,17 @@ test("typed package reviews use a distinct endpoint and preserve their revision 
     });
   });
 });
+
+test("HEIC originals precede the processing copy so older image endpoints reject the pair", async () => {
+  const hash = "b".repeat(64);
+  const uri = `file:///documents/receipt-sources/receipt-pair.heic-${hash}.jpg`;
+  await withRecordingFormData(() => withFetch(() => jsonResponse({ draft: { id: "draft-1" } }), async requests => {
+    await createImageDraft({ intakeId: "intake-pair", uri, originalName: "processed.jpg" });
+    assert.equal(requestHeaders(requests[0]!).get("x-receipt-original-sha256"), hash);
+    const form = requests[0]!.init?.body as unknown as RecordingFormData;
+    assert.deepEqual(form.entries, [
+      { name: "original", value: { uri: uri + ".heic", name: "original.heic", type: "image/heic" } },
+      { name: "file", value: { uri, name: "processed.jpg", type: "image/jpeg" } },
+    ]);
+  }));
+});
