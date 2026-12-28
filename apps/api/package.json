@@ -13,6 +13,8 @@
     "household:create": "tsx src/household/sessionAdmin.ts create",
     "household:add-member": "tsx src/household/sessionAdmin.ts add",
     "session:revoke-member": "tsx src/household/sessionAdmin.ts revoke",
+    "household:invite": "tsx src/household/sessionAdmin.ts invite",
+    "household:cancel-invite": "tsx src/household/sessionAdmin.ts cancel",
     "session:issue": "tsx src/household/sessionAdmin.ts issue",
     "db:reset": "tsx src/db/reset.ts",
     "db:smoke": "tsx src/db/smoke.ts",

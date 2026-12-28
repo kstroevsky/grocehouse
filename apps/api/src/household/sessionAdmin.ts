@@ -1,3 +1,4 @@
+import { cancelInvitation, issueInvitation } from "./invitations.js";
 import { openDatabase } from "../db/client.js";
 import { registerHouseholdMember, revokeMemberSessions } from "./memberAdmin.js";
 import { issueHouseholdSession } from "./sessionAccess.js";
@@ -5,11 +6,13 @@ import { issueHouseholdSession } from "./sessionAccess.js";
 const [command, ...args] = process.argv.slice(2);
 if (args[0] === "--") args.shift();
 const [householdId, memberId, value, householdName] = args;
-const expected = command === "create" ? 4 : command === "revoke" ? 2 : 3;
-if (!householdId || !memberId || args.length !== expected || !["create", "add", "issue", "revoke"].includes(command ?? "")) {
+const expected = command === "create" ? 4 : (command === "revoke" || command === "cancel") ? 2 : 3;
+if (!householdId || !memberId || args.length !== expected || !["create", "add", "invite", "cancel", "issue", "revoke"].includes(command ?? "")) {
   throw new Error([
     "household:create -- <household-id> <member-id> <member-name> <household-name>",
     "household:add-member -- <household-id> <member-id> <member-name>",
+    "household:invite -- <household-id> <member-id> <session-hours>",
+    "household:cancel-invite -- <household-id> <member-id>",
     "session:issue -- <household-id> <member-id> <ttl-hours>",
     "session:revoke-member -- <household-id> <member-id>",
   ].join("\n"));
@@ -17,13 +20,16 @@ if (!householdId || !memberId || args.length !== expected || !["create", "add", 
 const access = { householdId, memberId };
 const db = await openDatabase();
 try {
-  if (command === "issue") {
+  if (command === "issue" || command === "invite") {
     const hours = Number(value);
     if (!Number.isInteger(hours) || hours < 1 || hours > 720) {
       throw new Error("Session TTL must be an integer from 1 to 720 hours");
     }
-    const session = await issueHouseholdSession(db, access, new Date(Date.now() + hours * 3_600_000));
+    const session = command === "invite" ? await issueInvitation(db, access, hours)
+      : await issueHouseholdSession(db, access, new Date(Date.now() + hours * 3_600_000));
     console.log(JSON.stringify({ ...access, ...session }));
+  } else if (command === "cancel") {
+    console.log(JSON.stringify({ ...access, cancelled: await cancelInvitation(db, access) }));
   } else if (command === "revoke") {
     console.log(JSON.stringify({ ...access, revoked: await revokeMemberSessions(db, access) }));
   } else {

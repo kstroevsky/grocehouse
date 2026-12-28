@@ -86,7 +86,7 @@ Tracked native sources currently cover Android. The mobile package exposes both 
 | `EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID` | Mobile | Legacy development household identifier used only when authenticated sessions are disabled. Configure it together with the member identifier. |
 | `EXPO_PUBLIC_GROCERIES_MEMBER_ID` | Mobile | Legacy development member identifier used only when authenticated sessions are disabled. Configure it together with the household identifier. |
 
-The API can issue and revoke bounded household sessions and derives the household/member identity from the bearer token. With authenticated sessions enabled, the mobile app accepts an operator-issued token through the connect screen, validates it through `GET /session`, stores the token and derived identity with `expo-secure-store`, and sends only `Authorization: Bearer ...` on protected requests. Do not put bearer tokens in any `EXPO_PUBLIC_*` variable or plaintext mobile storage. The household/member environment identifiers remain a development fallback when authenticated sessions are disabled.
+The API can issue and revoke bounded household sessions and derives the household/member identity from the bearer token. With authenticated sessions enabled, the mobile app accepts an operator-issued one-time invitation or session token through the connect screen, validates it through `GET /session`, stores the token and derived identity with `expo-secure-store`, and sends only `Authorization: Bearer ...` on protected requests. Do not put bearer tokens in any `EXPO_PUBLIC_*` variable or plaintext mobile storage. The household/member environment identifiers remain a development fallback when authenticated sessions are disabled.
 
 Headerless API requests use fixed legacy IDs only on loopback binds. A non-loopback bind still fails at startup unless `GROCERIES_TRUSTED_NETWORK=true` or `1` is explicitly configured. That trusted-network escape hatch is for bounded pre-beta testing while the API is served over HTTP. Release mobile code requires HTTPS for configured non-loopback endpoints. Android release builds also set `usesCleartextTraffic=false` by default. An isolated release-style QA package can enable local cleartext with `-PgrocehouseAllowCleartextRelease=true` together with a non-empty `-PgrocehouseApplicationIdSuffix=.qa...`. Gradle requires the isolated application ID suffix whenever release cleartext is enabled. Independent shared deployment still needs a deployed HTTPS endpoint plus retained-media and end-to-end workflow evidence.
 
@@ -97,12 +97,17 @@ Use a migrated database and a trusted operator terminal. Set `DATABASE_URL` to t
 ```sh
 pnpm --filter @groceries/api household:create -- home-a member-alex Alex "Shared home"
 pnpm --filter @groceries/api household:add-member -- home-a member-sam Sam
-pnpm --filter @groceries/api session:issue -- home-a member-alex 24
+pnpm --filter @groceries/api household:invite -- home-a member-alex 168
 ```
 
-Creating a household also enrolls its first member. Duplicate identifiers and missing households fail atomically. Issue a separate token for each device and deliver it privately. The final argument is the lifetime in hours (1–720). On the phone, use **Connect household**, then **Kitchen → Transfer → Show members** to check the roster and current identity.
+Creating a household also enrolls its first member. Duplicate identifiers and missing households fail atomically. An operator can issue one invitation per enrolled member at a time. Send the code privately. Anyone who obtains it can claim that member’s access. Never put it in a link, issue, build variable or log.
 
-For a lost device, run `pnpm --filter @groceries/api session:revoke-member -- home-a member-alex` and issue fresh tokens for trusted devices. This invalidates all active bearer sessions for that member in that household. It preserves membership and purchase history. It cannot wipe offline data or invalidate legacy development headers. Use authenticated sessions on shared deployments.
+On the phone, paste the code in **Connect household**, choose **Review invitation**, check the household and member names, then select **Join household**. Check **Kitchen → Transfer → Show members** for the roster. A code expires after 24 hours. The last argument above sets the resulting device session lifetime in hours (1–720). Direct issuance through `pnpm --filter @groceries/api session:issue -- home-a member-alex 24` remains available for older clients.
+
+- To withdraw an unused invitation, run `pnpm --filter @groceries/api household:cancel-invite -- home-a member-alex`. Existing sessions keep working. Issuing another invitation also replaces a pending one.
+- If a code may already have been used or a phone is lost, run `pnpm --filter @groceries/api session:revoke-member -- home-a member-alex`. This cancels pending invitations and revokes all active sessions for that member in that household. Reissue access for trusted devices. Membership and history remain intact.
+
+Revocation cannot wipe offline data or invalidate legacy development headers. Use authenticated sessions on shared deployments.
 
 ## Local Worker rehearsal
 
@@ -139,7 +144,7 @@ Receipt and recovery images selected on mobile are copied into app document stor
 
 **Household transfer.** V6 includes reviewed stocktake finds and photo overlap groups. Upgrade the receiving API before exporting. Use a fresh V6 export from the original household when possible. V2–V5 cannot recover those decisions. Keep the installation and paired database/media recovery set until the restored household is verified. See the [transfer audit](docs/product-planning/roadmap-audit-2026-12-27.md).
 
-Apply migration `033_global_gtin_identity.sql` before starting the updated API. It checks equivalent global barcode representations across product IDs. If `products_global_gtin_unique` fails, keep writers stopped and review the conflicting records against package evidence before retrying. Preserve both IDs and their histories. Never merge by name or price. Set `OPENFOODFACTS_CONTACT` to an operator contact for shared deployments.
+Apply migrations through `034_household_invitations.sql` before starting the updated API. Migration `033_global_gtin_identity.sql` checks equivalent global barcode representations across product IDs. If `products_global_gtin_unique` fails, keep writers stopped and review the conflicting records against package evidence before retrying. Preserve both IDs and their histories. Never merge by name or price. Set `OPENFOODFACTS_CONTACT` to an operator contact for shared deployments.
 
 PGlite is the default local API database. For a complete PGlite recovery point, stop API writers, archive the PGlite data directory, and archive the matching retained receipt-media root.
 

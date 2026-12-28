@@ -74,6 +74,10 @@ import { useMobileHouseholdState } from "./src/household/mobileHouseholdState";
 import {
   clearMobileSession,
   installMobileSession,
+  forgetPendingJoin,
+  joinHousehold,
+  previewInvitation,
+  type InvitationPreview,
   loadMobileSession,
   revokeAndClearMobileSession,
 } from "./src/household/mobileSession";
@@ -166,6 +170,7 @@ export default function App() {
     activateMobileRequestIdentity(legacyIdentity);
     return legacyIdentity;
   });
+  const [invitation, setInvitation] = useState<InvitationPreview | null>(null);
   const [sessionBusy, setSessionBusy] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
 
@@ -196,12 +201,31 @@ export default function App() {
 
   useEffect(() => () => clearMobileRequestIdentity(), []);
 
+  async function cancelJoin() {
+    if (sessionBusy || !invitation) return;
+    setSessionBusy(true);
+    try {
+      if (sessionError) await forgetPendingJoin(invitation);
+      setInvitation(null);
+      setSessionError(null);
+    } catch (reason) {
+      setSessionError(sessionErrorMessage(reason));
+    } finally {
+      setSessionBusy(false);
+    }
+  }
+
   async function connectSession(token: string): Promise<void> {
     if (sessionBusy) return;
     setSessionBusy(true);
     setSessionError(null);
     try {
-      const session = await installMobileSession(token);
+      if (!invitation && token.trim().startsWith("invite_")) {
+        setInvitation(await previewInvitation(token));
+        return;
+      }
+      const session = invitation ? await joinHousehold(invitation) : await installMobileSession(token);
+      setInvitation(null);
       const nextIdentity = sessionMobileRequestIdentity(session);
       activateMobileRequestIdentity(nextIdentity);
       setIdentity(nextIdentity);
@@ -217,6 +241,8 @@ export default function App() {
       loading={identity === undefined}
       busy={sessionBusy}
       error={sessionError}
+      invitation={invitation ? { householdName: invitation.householdName, memberName: invitation.memberName } : null}
+      onCancel={() => void cancelJoin()}
       onConnect={(token) => void connectSession(token)}
     />;
   }

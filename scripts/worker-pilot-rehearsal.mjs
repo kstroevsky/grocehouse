@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { startTransactionPool } from "./worker-transaction-pool.mjs";
 import { openDatabase } from "../apps/api/src/db/client.ts";
 import { runMigrations } from "../apps/api/src/db/migrationRunner.ts";
+import { issueInvitation } from "../apps/api/src/household/invitations.ts";
 import { issueHouseholdSession, revokeHouseholdSession } from "../apps/api/src/household/sessionAccess.ts";
 import { edekaReceipt } from "../packages/testing/src/receipts.ts";
 import { pngUploadBytes } from "../apps/api/src/testing/receiptImageFixtures.ts";
@@ -115,6 +116,18 @@ try {
   await send("/pantry", { token: null, status: 401 });
   const identities = await Promise.all([first, outside, second].map(token => send("/session", { token })));
   assert.deepEqual(identities.map(item => item.memberId), ["member:legacy", "outside", "second"]);
+
+  const invitation = await issueInvitation(db, { householdId: "household:legacy", memberId: "second" }, 1);
+  const invitePreview = await send("/session/invitation", { token: invitation.code, method: "POST" });
+  assert.equal(invitePreview.memberName, "Second");
+  await send("/pantry", { token: invitePreview.token, status: 401 });
+  const joinRequest = { token: invitePreview.token, method: "POST" };
+  await send("/session/join", joinRequest);
+  await send("/session/join", { ...joinRequest, status: 401 });
+  assert.equal((await send("/session", { token: invitePreview.token })).memberId, "second");
+  await send("/session", { token: invitePreview.token, method: "DELETE" });
+  await send("/session", { token: invitePreview.token, status: 401 });
+  console.log("PASS invitation preview, activation, single use and independent logout");
 
   async function upload() {
     const body = new FormData();

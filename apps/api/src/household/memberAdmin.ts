@@ -1,3 +1,4 @@
+import { cancelInvitation } from "./invitations.js";
 import type { Database } from "../db/database.js";
 import type { AccessContext } from "./accessContext.js";
 
@@ -24,14 +25,19 @@ export async function registerHouseholdMember(
 }
 
 export async function revokeMemberSessions(db: Database, access: AccessContext): Promise<number> {
-  const result = await db.query<{ count: number }>(
-    `WITH revoked AS (
-       UPDATE household_sessions SET revoked_at=now()
-        WHERE household_id=$1 AND member_id=$2 AND revoked_at IS NULL
-          AND (expires_at IS NULL OR expires_at>now())
-       RETURNING 1
-     ) SELECT count(*)::int AS count FROM revoked`,
-    [access.householdId, access.memberId],
-  );
-  return result.rows[0]!.count;
+  return db.transaction(async tx => {
+    const params = [access.householdId, access.memberId];
+    // Delete first so a racing claim either loses or commits before the update.
+    await cancelInvitation(tx, access);
+    const result = await tx.query<{ count: number }>(
+      `WITH revoked AS (
+         UPDATE household_sessions SET revoked_at=now()
+          WHERE household_id=$1 AND member_id=$2 AND revoked_at IS NULL
+            AND (expires_at IS NULL OR expires_at>now())
+         RETURNING 1
+       ) SELECT count(*)::int AS count FROM revoked`,
+      params,
+    );
+    return result.rows[0]!.count;
+  });
 }

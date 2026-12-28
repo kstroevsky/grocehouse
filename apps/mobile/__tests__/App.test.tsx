@@ -45,6 +45,8 @@ import { createMobileHouseholdRuntime } from "../src/household/mobileHouseholdRu
 import {
   clearMobileSession,
   installMobileSession,
+  joinHousehold,
+  previewInvitation,
   loadMobileSession,
   revokeAndClearMobileSession,
 } from "../src/household/mobileSession";
@@ -87,6 +89,8 @@ jest.mock("../src/household/mobileHouseholdLifecycle", () => ({ createMobileHous
 jest.mock("../src/household/mobileSession", () => ({
   clearMobileSession: jest.fn(),
   installMobileSession: jest.fn(),
+  joinHousehold: jest.fn(),
+  previewInvitation: jest.fn(),
   loadMobileSession: jest.fn(),
   revokeAndClearMobileSession: jest.fn(),
 }));
@@ -1761,6 +1765,33 @@ test("Shopping does not treat an unexplained missing command as a successful ref
   expect(screen.getByText("Current shopping list is unavailable.")).toBeTruthy();
   expect(screen.queryByText("The household shopping list is empty.")).toBeNull();
   expect(refreshMinimumStockSuggestions).not.toHaveBeenCalled();
+});
+
+test("joining shows the household and member before activating a session", async () => {
+  const previous = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+  process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
+  const preview = { token: "secret-claim", householdName: "Shared home", memberName: "Alex" };
+  jest.mocked(loadMobileSession).mockResolvedValue(null);
+  jest.mocked(previewInvitation).mockResolvedValue(preview);
+  jest.mocked(joinHousehold).mockResolvedValue({ token: preview.token, householdId: "home", memberId: "alex" });
+  try {
+    render(<App />);
+    for (const action of ["Cancel", "Join household"]) {
+      fireEvent.changeText(await screen.findByLabelText("Household session token"), "invite_example");
+      fireEvent.press(screen.getByLabelText("Review invitation"));
+      expect(await screen.findByText("Join Shared home as Alex?")).toBeTruthy();
+      expect(screen.queryByText(preview.token)).toBeNull();
+      expect(joinHousehold).not.toHaveBeenCalled();
+      expect(createMobileHouseholdLifecycle).not.toHaveBeenCalled();
+      fireEvent.press(screen.getByLabelText(action));
+    }
+    expect(await screen.findByText("Kitchen")).toBeTruthy();
+    expect(joinHousehold).toHaveBeenCalledTimes(1);
+    expect(joinHousehold).toHaveBeenCalledWith(preview);
+  } finally {
+    if (previous === undefined) delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+    else process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = previous;
+  }
 });
 
 test("authenticated session bootstrap drains the old household lifecycle before logout completes", async () => {

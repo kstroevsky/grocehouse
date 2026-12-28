@@ -245,6 +245,16 @@ Run actual backend contract and mobile consumer tests, and check generated-code 
 
 Primary references: https://spec.openapis.org/oas/ · https://api-security.owasp.org/editions/2023/en/0x11-t10/ · https://docs.expo.dev/guides/authentication/ · https://reactnative.dev/docs/security
 
+## One-time household invitations
+
+Apply migration 034 and update the API before using the [operator commands](../README.md#operator-managed-household-access). An invitation targets one existing household membership. The server stores hashes of both secrets. Invitation rows and device credentials stay outside logical transfers. Treat full database snapshots as sensitive.
+
+1. The signed-out app sends an invitation as a bearer credential to `POST /session/invitation`. The response contains household and member names and a pending device token. A fresh preview invalidates the previous pending token. Neither the invitation nor the pending token authorizes ordinary household requests.
+2. On confirmation, the app writes the pending token to SecureStore with the API base, then sends it as the bearer credential to `POST /session/join`. The server consumes the invitation and activates the device token atomically. Both endpoints use no-store responses and return 401 for unavailable credentials. Neither reads household identity from client headers.
+3. Only a successful `GET /session` activates household state on mobile. If the acceptance response was lost, retry or restart online to validate the saved token. An unvalidated token never enables offline startup. If activation never committed, preview the original invitation again before it expires.
+
+Cancelling a preview on the phone does not withdraw the operator’s code. Cancelling an interrupted join clears its matching local pending credential. If acceptance may have committed, revoke member sessions to remove that access.
+
 ## Native Android receipt submissions
 
 Purchase detail may include `receiptEvidence` for the confirmed draft. Both the draft and source must belong to the requested household. The method records manual entry, manual recovery, Android recognition or image intake. Optional upload metadata identifies the bytes the API received by content type, size and SHA-256. It does not certify current media availability or equality with the picker file. History displays a short fingerprint. Legacy records without reliable metadata omit upload details. The API does not expose storage keys or filenames here.
