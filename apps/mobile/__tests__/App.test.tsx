@@ -749,8 +749,8 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   await waitFor(() => expect(screen.getByRole("button", { name: "Add purchase" })).toBeEnabled());
   expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
 
-  fireEvent.press(screen.getByRole("button", { name: "Transfer" }));
-  await waitFor(() => expect(screen.getByRole("header", { name: "Household transfer" })).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Household" }));
+  await waitFor(() => expect(screen.getByRole("header", { name: "Household" })).toBeTruthy());
   fireEvent.press(screen.getByRole("button", { name: "Export household archive" }));
   await waitFor(() => expect(exportHouseholdTransferArchive).toHaveBeenCalledTimes(1));
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
@@ -1834,7 +1834,7 @@ test("authenticated session bootstrap drains the old household lifecycle before 
       { memberId: session.memberId, displayName: "Sam" },
       { memberId: "member:second", displayName: "Robin" },
     ]);
-    fireEvent.press(screen.getByRole("button", { name: "Transfer" }));
+    fireEvent.press(screen.getByRole("button", { name: "Household" }));
     fireEvent.press(screen.getByRole("button", { name: "Show members" }));
     expect(await screen.findByText(/Could not load household members/)).toBeTruthy();
     fireEvent.press(screen.getByRole("button", { name: "Refresh members" }));
@@ -1975,7 +1975,7 @@ test("App restores a persisted household transfer attempt and clears it after re
     expect.anything(),
     { householdId: "household:legacy", memberId: "member:legacy" },
   ));
-  fireEvent.press(screen.getByRole("button", { name: "Transfer" }));
+  fireEvent.press(screen.getByRole("button", { name: "Household" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Resume import" })).toBeTruthy());
   fireEvent.press(screen.getByRole("button", { name: "Resume import" }));
 
@@ -2005,7 +2005,7 @@ test("App persists a new household transfer attempt before offering resume", asy
 
   render(<App />);
   await waitFor(() => expect(readHouseholdTransferImportAttempt).toHaveBeenCalledTimes(1));
-  fireEvent.press(screen.getByRole("button", { name: "Transfer" }));
+  fireEvent.press(screen.getByRole("button", { name: "Household" }));
   fireEvent.press(screen.getByRole("button", { name: "Import household archive" }));
 
   await waitFor(() => expect(saveHouseholdTransferImportAttempt).toHaveBeenCalledWith(
@@ -2041,7 +2041,7 @@ test("App ignores a stale restored transfer attempt after a newer import attempt
 
   render(<App />);
   await waitFor(() => expect(readHouseholdTransferImportAttempt).toHaveBeenCalledTimes(1));
-  fireEvent.press(screen.getByRole("button", { name: "Transfer" }));
+  fireEvent.press(screen.getByRole("button", { name: "Household" }));
   fireEvent.press(screen.getByRole("button", { name: "Import household archive" }));
   await waitFor(() => expect(saveHouseholdTransferImportAttempt).toHaveBeenCalledWith(
     expect.anything(),

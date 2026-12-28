@@ -1,7 +1,7 @@
-import { useState } from "react";
-import { fetchHouseholdMembers, type HouseholdMember } from "../api";
+import { useEffect, useState } from "react";
+import { cancelHouseholdInvitation, fetchHouseholdMembers, inviteHouseholdMember, type HouseholdMember, type PendingInvitation } from "../api";
 import { StatusBar } from "expo-status-bar";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { AppState, Pressable, ScrollView, Share, Text, TextInput, View } from "react-native";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 
@@ -17,13 +17,57 @@ export function HouseholdTransferScreen(props: {
   onBack(): void;
 }) {
   const [members, setMembers] = useState<HouseholdMember[] | "loading" | "failed" | null>(null);
+  const [name, setName] = useState("");
+  const [pending, setPending] = useState<PendingInvitation | null>(null);
+  const [code, setCode] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const self = Array.isArray(members) && members.find(m => m.memberId === props.memberId);
+  const busy = props.busy || saving || members === "loading";
+  useEffect(() => {
+    const subscription = AppState.addEventListener("change", state => {
+      if (state !== "active") setCode(null);
+    });
+    return () => subscription.remove();
+  }, []);
+
   async function loadMembers() {
+    setCode(null);
+    setPending(null);
+    setNotice(null);
     setMembers("loading");
     try {
       const result = await fetchHouseholdMembers();
-      setMembers(result.some(member => member.memberId === props.memberId) ? result : "failed");
+      const current = result.find(member => member.memberId === props.memberId);
+      setMembers(current ? result : "failed");
+      if (current?.canInvite) setPending(current.pendingInvitation ?? null);
     } catch {
       setMembers("failed");
+    }
+  }
+
+  async function changeInvitation() {
+    if (busy || !self || !self.canInvite) return;
+    setSaving(true);
+    setNotice(null);
+    setCode(null);
+    try {
+      if (pending) {
+        await cancelHouseholdInvitation(pending.id);
+        setPending(null);
+        setNotice("Invitation cancelled.");
+      } else {
+        const { code: secret, ...details } = await inviteHouseholdMember(name.trim());
+        setPending(details);
+        setName("");
+        if (AppState.currentState !== "background") setCode(secret);
+      }
+    } catch {
+      // A response can be lost after the server commits. Read the roster before another write.
+      setMembers(null);
+      setNotice("Could not confirm the change. Reload members to check for a pending invitation or a name already in use.");
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -33,8 +77,8 @@ export function HouseholdTransferScreen(props: {
       <ScrollView contentContainerStyle={styles.content}>
         <View style={styles.headerRow}>
           <View style={{ flex: 1, minWidth: 0, marginRight: 8 }}>
-            <Text accessibilityRole="header" style={styles.title}>Household transfer</Text>
-            <Text style={styles.subtitle}>Check who shares this household and move its history</Text>
+            <Text accessibilityRole="header" style={styles.title}>Household</Text>
+            <Text style={styles.subtitle}>Manage access and transfer history</Text>
           </View>
           <Pressable
             accessibilityRole="button"
@@ -50,11 +94,34 @@ export function HouseholdTransferScreen(props: {
           <Text style={styles.sectionTitle}>Household members</Text>
           {props.expiresAt ? <Text style={styles.note}>Your session expires {new Date(props.expiresAt).toLocaleString()}</Text> : null}
           {Array.isArray(members) ? members.map(member => (
-            <Text key={member.memberId}>{member.displayName}{member.memberId === props.memberId ? " (you)" : ""}</Text>
+            <Text key={member.memberId}>{member.displayName}{member.memberId === props.memberId ? " (you)" : ""}{member.owner ? " · Owner" : ""}</Text>
           )) : null}
           {members === "failed" ? <Text accessibilityRole="alert" style={styles.error}>Could not load household members. Check your connection and try again.</Text> : null}
           <Button secondary label={members === "loading" ? "Loading members…" : members ? "Refresh members" : "Show members"}
-            onPress={() => void loadMembers()} disabled={props.busy || members === "loading"} />
+            onPress={() => void loadMembers()} disabled={busy} />
+          {notice ? <Text accessibilityRole="alert" style={styles.note}>{notice}</Text> : null}
+          {self && self.canInvite ? (
+            <View style={styles.identityCard}>
+              {pending ? <>
+                <Text style={styles.itemName}>Invitation for {pending.displayName}</Text>
+                <Text style={styles.note}>Expires {new Date(pending.expiresAt).toLocaleString()}</Text>
+                {code ? <>
+                  <Text style={styles.warningText}>Share privately. Anyone with this code can join. It disappears when you leave or refresh.</Text>
+                  <Text selectable>{code}</Text>
+                  <Button label="Share invitation" disabled={busy} onPress={() => {
+                    void Share.share({ message: code }).catch(() => setNotice("Could not open sharing. Select the code to copy it."));
+                  }} />
+                </> : <Text style={styles.note}>If you lost the code, cancel this invitation and create another.</Text>}
+                <Button secondary label="Cancel invitation" disabled={busy} onPress={() => void changeInvitation()} />
+              </> : <>
+                <Text style={styles.itemName}>Invite a new member</Text>
+                <Text style={styles.note}>They can see household history and photos and edit shared data. The code lasts 24 hours. Access lasts 30 days after joining.</Text>
+                <TextInput accessibilityLabel="New member name" placeholder="Name" style={styles.amountInput}
+                  maxLength={120} value={name} onChangeText={setName} editable={!busy} />
+                <Button label="Create invitation" disabled={busy || !name.trim()} onPress={() => void changeInvitation()} />
+              </>}
+            </View>
+          ) : null}
         </View>
 
         <View style={styles.card}>
@@ -64,7 +131,7 @@ export function HouseholdTransferScreen(props: {
             cannot be selected. Choose an existing subfolder or create one in the picker. If an export with pending
             receipt media was interrupted, choose a folder again to resume the saved input.
           </Text>
-          <Button label="Export household archive" onPress={props.onExport} disabled={props.busy} />
+          <Button label="Export household archive" onPress={props.onExport} disabled={busy} />
         </View>
 
         <View style={styles.card}>
@@ -75,7 +142,7 @@ export function HouseholdTransferScreen(props: {
           <Button
             label={props.resumeImportAvailable ? "Resume import" : "Import household archive"}
             onPress={props.onImport}
-            disabled={props.busy}
+            disabled={busy}
           />
           {props.resumeImportAvailable ? (
             <Text style={styles.note}>A previous upload can continue from the chunks already received by the server.</Text>

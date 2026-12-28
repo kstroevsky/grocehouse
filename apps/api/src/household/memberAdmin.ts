@@ -21,6 +21,19 @@ export async function registerHouseholdMember(
     }
     await tx.query("INSERT INTO members(id,display_name) VALUES($1,$2)", [memberId, memberName.trim()]);
     await tx.query("INSERT INTO household_memberships(household_id,member_id) VALUES($1,$2)", [householdId, memberId]);
+    if (newHouseholdName !== undefined) {
+      await tx.query("INSERT INTO household_owners(household_id,member_id) VALUES($1,$2)", [householdId, memberId]);
+    }
+  });
+}
+
+export async function setHouseholdOwner(db: Database, access: AccessContext) {
+  await db.transaction(async tx => {
+    const params = [access.householdId, access.memberId];
+    // Deleting the old designation also cancels its invitations. A failed
+    // membership check rolls both changes back.
+    await tx.query("DELETE FROM household_owners WHERE household_id=$1 AND member_id<>$2", params);
+    await tx.query("INSERT INTO household_owners(household_id,member_id) VALUES($1,$2) ON CONFLICT DO NOTHING", params);
   });
 }
 
@@ -29,6 +42,7 @@ export async function revokeMemberSessions(db: Database, access: AccessContext):
     const params = [access.householdId, access.memberId];
     // Delete first so a racing claim either loses or commits before the update.
     await cancelInvitation(tx, access);
+    await tx.query("DELETE FROM household_invitations WHERE household_id=$1 AND issued_by=$2", params);
     const result = await tx.query<{ count: number }>(
       `WITH revoked AS (
          UPDATE household_sessions SET revoked_at=now()

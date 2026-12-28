@@ -247,7 +247,11 @@ Primary references: https://spec.openapis.org/oas/ · https://api-security.owasp
 
 ## One-time household invitations
 
-Apply migration 034 and update the API before using the [operator commands](../README.md#operator-managed-household-access). An invitation targets one existing household membership. The server stores hashes of both secrets. Invitation rows and device credentials stay outside logical transfers. Treat full database snapshots as sensitive.
+Apply migrations through 035 before updating the API. [Operator invitations](../README.md#operator-managed-household-access) target an existing membership. [Owner invitations](../README.md#invite-a-new-household-member) target a new person. Only a signed-in owner can issue them. Ownership is server-local and excluded from portable transfers. Existing households have no implicit owner.
+
+`GET /household/members` labels the owner. Only that authenticated member receives `canInvite` and pending invitation details without the code. `POST /household/invitations` accepts only `displayName`. It returns a one-time code and a server-generated ID. Duplicate names and a pending invitation return 409. Refresh the roster after an ambiguous response. `DELETE /household/invitations/:id` cancels only the exact pending invitation from that owner. A stale cancellation cannot withdraw a replacement. Owner changes invalidate outstanding owner invitations. The acceptance transaction creates the new member and membership before activating the session. Standard members never acquire owner permissions by joining.
+
+The server stores hashes of both secrets. Invitation rows and device credentials stay outside logical transfers. Treat full database snapshots as sensitive.
 
 1. The signed-out app sends an invitation as a bearer credential to `POST /session/invitation`. The response contains household and member names and a pending device token. A fresh preview invalidates the previous pending token. Neither the invitation nor the pending token authorizes ordinary household requests.
 2. On confirmation, the app writes the pending token to SecureStore with the API base, then sends it as the bearer credential to `POST /session/join`. The server consumes the invitation and activates the device token atomically. Both endpoints use no-store responses and return 401 for unavailable credentials. Neither reads household identity from client headers.

@@ -143,11 +143,11 @@ export function KitchenScreen(props: KitchenScreenProps) {
           <View style={styles.actionRow}>
             <Pressable
               accessibilityRole="button"
-              accessibilityLabel="Household transfer"
+              accessibilityLabel="Household"
               style={styles.linkButton}
               onPress={props.onShowTransfer}
             >
-              <Text style={styles.link}>Transfer</Text>
+              <Text style={styles.link}>Household</Text>
             </Pressable>
             <Pressable
               accessibilityRole="button"

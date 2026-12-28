@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { startTransactionPool } from "./worker-transaction-pool.mjs";
 import { openDatabase } from "../apps/api/src/db/client.ts";
 import { runMigrations } from "../apps/api/src/db/migrationRunner.ts";
+import { setHouseholdOwner } from "../apps/api/src/household/memberAdmin.ts";
 import { issueInvitation } from "../apps/api/src/household/invitations.ts";
 import { issueHouseholdSession, revokeHouseholdSession } from "../apps/api/src/household/sessionAccess.ts";
 import { edekaReceipt } from "../packages/testing/src/receipts.ts";
@@ -128,6 +129,22 @@ try {
   await send("/session", { token: invitePreview.token, method: "DELETE" });
   await send("/session", { token: invitePreview.token, status: 401 });
   console.log("PASS invitation preview, activation, single use and independent logout");
+
+  await setHouseholdOwner(db, { householdId: "household:legacy", memberId: "member:legacy" });
+  const invitePath = "/household/invitations";
+  const guest = { displayName: "Guest" };
+  await send(invitePath, { token: second, body: guest, status: 403 });
+  const withdrawn = await send(invitePath, { body: guest });
+  await send(invitePath + "/" + withdrawn.id, { method: "DELETE" });
+  await send("/session/invitation", { token: withdrawn.code, method: "POST", status: 401 });
+  const issued = await send(invitePath, { body: guest });
+  const claim = await send("/session/invitation", { token: issued.code, method: "POST" });
+  await send("/session/join", { token: claim.token, method: "POST" });
+  const roster = await send("/household/members", { token: claim.token });
+  assert.equal(roster.members.filter(m => m.memberId === issued.id && !m.owner).length, 1);
+  assert.ok(roster.members.every(m => !m.canInvite));
+  assert.equal((await send("/session", { token: claim.token })).memberId, issued.id);
+  console.log("PASS owner-only invitation, cancellation and new-member enrollment");
 
   async function upload() {
     const body = new FormData();

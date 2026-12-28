@@ -35,7 +35,7 @@ export function SessionScreen(props: SessionScreenProps) {
           </>
         ) : (
           <>
-            <Text style={styles.note}>Paste an invitation code or session token from the Grocehouse operator.</Text>
+            <Text style={styles.note}>Paste an invitation code from your household owner or a session token from the operator.</Text>
             <TextInput
               accessibilityLabel="Household session token"
               autoCapitalize="none"

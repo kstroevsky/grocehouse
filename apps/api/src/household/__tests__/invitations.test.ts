@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createTestServer } from "../../testing/testServer.js";
 import { cancelInvitation, issueInvitation } from "../invitations.js";
-import { registerHouseholdMember, revokeMemberSessions } from "../memberAdmin.js";
+import { issueHouseholdSession } from "../sessionAccess.js";
+import { registerHouseholdMember, revokeMemberSessions, setHouseholdOwner } from "../memberAdmin.js";
 
 for (const engine of ["PGlite", "PostgreSQL"]) {
   const databaseUrl = engine === "PostgreSQL" ? process.env.GROCERIES_HOUSEHOLD_POSTGRES_URL : undefined;
@@ -60,3 +61,60 @@ for (const engine of ["PGlite", "PostgreSQL"]) {
     assert.equal((await accept(stale)).statusCode, 401);
   });
 }
+
+test("owner invitations create one fresh identity on acceptance and cannot delegate ownership", async t => {
+  const databaseUrl = process.env.GROCERIES_HOUSEHOLD_POSTGRES_URL;
+  const { app, db } = await createTestServer({ databaseUrl, resetDatabase: Boolean(databaseUrl) });
+  t.after(() => app.close());
+  const owner = { householdId: "home", memberId: "alex" };
+  const peer = { householdId: "home", memberId: "sam" };
+  const foreign = { householdId: "away", memberId: "pat" };
+  await registerHouseholdMember(db, owner, "Alex", "Home");
+  await registerHouseholdMember(db, peer, "Sam");
+  await registerHouseholdMember(db, foreign, "Pat", "Away");
+  const login = async (access: typeof owner) => ({
+    authorization: "Bearer " + (await issueHouseholdSession(db, access, new Date(Date.now() + 300000))).token,
+  });
+  const a = await login(owner);
+  const b = await login(peer);
+  const c = await login(foreign);
+  const url = "/household/invitations";
+  const invite = (headers: Record<string, string>, displayName = "Jo") =>
+    app.inject({ method: "POST", url, headers, payload: { displayName } });
+  const cancel = (headers: typeof a, id: string) => app.inject({ method: "DELETE", url: url + "/" + id, headers });
+  const roster = async (headers: typeof a) =>
+    (await app.inject({ method: "GET", url: "/household/members", headers })).json().members;
+  const preview = (code: string) => app.inject({ method: "POST", url: "/session/invitation", headers: { authorization: "Bearer " + code } });
+  const accept = (token: string) => app.inject({ method: "POST", url: "/session/join", headers: { authorization: "Bearer " + token } });
+  assert.equal((await invite({ "x-groceries-household-id": "home", "x-groceries-member-id": "alex" })).statusCode, 401);
+  assert.equal((await invite(b)).statusCode, 403);
+  assert.equal((await invite(a, " sam ")).statusCode, 409);
+  assert.equal((await app.inject({ method: "POST", url, headers: a, payload: { displayName: "Jo", memberId: "alex" } })).statusCode, 400);
+  const responses = await Promise.all([invite(a), invite(a)]);
+  assert.deepEqual(responses.map(r => r.statusCode).sort(), [200, 409]);
+  const pending = responses.find(r => r.statusCode === 200)!.json();
+  assert.equal((await roster(a)).length, 2);
+  assert.equal((await roster(a))[0].pendingInvitation.id, pending.id);
+  assert.ok(!JSON.stringify(await roster(a)).includes(pending.code));
+  assert.ok(!JSON.stringify(await roster(b)).includes(pending.id));
+  assert.equal((await cancel(b, pending.id)).statusCode, 404);
+  assert.equal((await cancel(c, pending.id)).statusCode, 404);
+  assert.equal((await cancel(a, pending.id)).statusCode, 200);
+  assert.equal((await preview(pending.code)).statusCode, 401);
+  const next = (await invite(a)).json();
+  assert.equal((await cancel(a, pending.id)).statusCode, 404);
+  const claim = (await preview(next.code)).json();
+  assert.equal(claim.memberName, "Jo");
+  assert.deepEqual((await Promise.all([accept(claim.token), accept(claim.token)])).map(r => r.statusCode).sort(), [200, 401]);
+  const joined = { authorization: "Bearer " + claim.token };
+  assert.equal((await roster(joined)).length, 3);
+  assert.equal((await invite(joined, "Another")).statusCode, 403);
+  assert.equal((await cancel(a, next.id)).statusCode, 404);
+  const stale = (await invite(a, "Kim")).json();
+  await assert.rejects(setHouseholdOwner(db, { ...owner, memberId: foreign.memberId }));
+  const prior = (await preview(stale.code)).json();
+  await setHouseholdOwner(db, peer);
+  assert.equal((await accept(prior.token)).statusCode, 401);
+  assert.equal((await invite(a, "Lee")).statusCode, 403);
+  assert.equal((await invite(b, "Lee")).statusCode, 200);
+});
