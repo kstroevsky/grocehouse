@@ -11,6 +11,7 @@
     "db:migrate": "tsx src/db/migrate.ts",
     "db:seed": "tsx src/db/seed.ts",
     "household:set-owner": "tsx src/household/sessionAdmin.ts owner",
+    "household:prepare-restore": "tsx src/household/sessionAdmin.ts prepare-restore",
     "household:create": "tsx src/household/sessionAdmin.ts create",
     "household:add-member": "tsx src/household/sessionAdmin.ts add",
     "session:revoke-member": "tsx src/household/sessionAdmin.ts revoke",

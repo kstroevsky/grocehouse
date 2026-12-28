@@ -149,7 +149,7 @@ export function HouseholdTransferScreen(props: {
           ) : null}
         </View>
 
-        {props.message ? <Text style={styles.success}>{props.message}</Text> : null}
+        {props.message ? <Text selectable style={styles.success}>{props.message}</Text> : null}
         {props.error ? <Text style={styles.error}>{props.error}</Text> : null}
       </ScrollView>
     </View>

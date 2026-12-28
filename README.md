@@ -160,6 +160,24 @@ Receipt and recovery images selected on mobile are copied into app document stor
 
 Apply migrations through `035_household_owners.sql` before starting the updated API. Migration `033_global_gtin_identity.sql` checks equivalent global barcode representations across product IDs. If `products_global_gtin_unique` fails, keep writers stopped and review the conflicting records against package evidence before retrying. Preserve both IDs and their histories. Never merge by name or price. Set `OPENFOODFACTS_CONTACT` to an operator contact for shared deployments.
 
+### Recover a household on a fresh server
+
+For an existing destination membership, use normal authenticated import. On a new installation, recreating the same names manually gives different creation and join times. Use the original **V6** archive to establish the exporting identity first.
+
+1. Save the SHA-256 shown on the exporting phone and keep it separate from the archive. Confirm the household ID and exporting member ID against trusted enrollment records. Verify the source and ownership independently. A checksum alone cannot identify the sender.
+2. On the destination, migrate the intended database through 035. Keep the installation private until recovery is complete. Set `DATABASE_URL` to the destination and run the following from the repository root with the actual values.
+
+```sh
+pnpm --filter @groceries/api household:prepare-restore -- "$HOUSEHOLD_ID" "$MEMBER_ID" "$ARCHIVE_PATH" "$EXPECTED_SHA256"
+pnpm --filter @groceries/api household:invite -- "$HOUSEHOLD_ID" "$MEMBER_ID" 24
+```
+
+3. Preparation creates only the original household, exporting member and membership. It refuses existing IDs. If the identity already exists, verify it before continuing. Never reset a conflicting database to make an import pass.
+4. Send the invitation privately to the exporting member. On the destination app, join and use **Kitchen → Household → Import household archive** with the same file. Check the roster, pending work, retained media and stock before retiring the source. If import is interrupted, resume in the app.
+5. Assign the [verified owner](#invite-a-new-household-member) explicitly after import and issue new access for other members. The portable archive carries no credentials or owner privileges.
+
+### Database and media recovery
+
 PGlite is the default local API database. For a complete PGlite recovery point, stop API writers, archive the PGlite data directory, and archive the matching retained receipt-media root.
 
 ```bash

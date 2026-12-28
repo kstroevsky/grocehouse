@@ -1263,7 +1263,7 @@ function HouseholdApp(props: {
         onAttemptChange: (attempt) => saveHouseholdTransferExportAttempt(db, access, attempt),
       });
       if (!result) return;
-      actionFeedback.setMessage(`Saved ${result.fileName} · ${result.sizeBytes} bytes.`);
+      actionFeedback.setMessage(`Saved ${result.fileName} · ${result.sizeBytes} bytes.\nSHA-256 ${result.sha256}`);
     });
   }
 
