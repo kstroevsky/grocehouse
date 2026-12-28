@@ -1,10 +1,11 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react-native";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
 import { Share } from "react-native";
-import { cancelHouseholdInvitation, fetchHouseholdMembers, inviteHouseholdMember } from "../../api";
+import { endHouseholdMembership, cancelHouseholdInvitation, fetchHouseholdMembers, inviteHouseholdMember } from "../../api";
 import { HouseholdTransferScreen } from "../householdTransferScreen";
 
 jest.mock("../../api", () => ({
   fetchHouseholdMembers: jest.fn(),
+  endHouseholdMembership: jest.fn(),
   inviteHouseholdMember: jest.fn(),
   cancelHouseholdInvitation: jest.fn(),
 }));
@@ -65,4 +66,48 @@ test("a lost response requires a refresh and exposes only pending details", asyn
   expect(screen.queryByLabelText("Share invitation")).toBeNull();
   expect(screen.queryByLabelText("Create invitation")).toBeNull();
   expect(inviteHouseholdMember).toHaveBeenCalledTimes(1);
+});
+
+test("owner removal requires confirmation and leaves the owner in the household", async () => {
+  jest.mocked(fetchHouseholdMembers).mockResolvedValueOnce([owner, member]);
+  render(<HouseholdTransferScreen authenticated memberId={owner.memberId} busy={false}
+    message={null} error={null} resumeImportAvailable={false}
+    onExport={jest.fn()} onImport={jest.fn()} onBack={jest.fn()} />);
+  fireEvent.press(screen.getByLabelText("Show members"));
+  fireEvent.press(await screen.findByLabelText("Remove Sam"));
+  expect(screen.queryByLabelText("Leave household")).toBeNull();
+  fireEvent.press(screen.getByLabelText("Keep membership"));
+  expect(endHouseholdMembership).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByLabelText("Remove Sam"));
+  fireEvent.press(screen.getByLabelText("Confirm removal"));
+  expect(await screen.findByText("Sam no longer has household access.")).toBeTruthy();
+  expect(endHouseholdMembership).toHaveBeenCalledWith(member.memberId);
+  expect(screen.queryByLabelText("Remove Sam")).toBeNull();
+  expect(screen.getByText("Alex (you) · Owner")).toBeTruthy();
+});
+
+test("leaving waits for local work and signs out only after confirmed departure", async () => {
+  jest.mocked(fetchHouseholdMembers).mockResolvedValue([owner, { ...member, canLeave: true }]);
+  const check = jest.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+  const onLeft = jest.fn(async () => {});
+  jest.mocked(endHouseholdMembership).mockRejectedValueOnce(new Error("response lost")).mockResolvedValueOnce(undefined);
+  render(<HouseholdTransferScreen authenticated memberId={member.memberId} busy={false}
+    message={null} error={null} resumeImportAvailable={false} canLeaveNow={check} onLeft={onLeft}
+    onExport={jest.fn()} onImport={jest.fn()} onBack={jest.fn()} />);
+  fireEvent.press(screen.getByLabelText("Show members"));
+  async function leave() {
+    fireEvent.press(await screen.findByLabelText("Leave household"));
+    await act(async () => { fireEvent.press(screen.getByLabelText("Confirm leaving")); });
+  }
+  await leave();
+  expect(await screen.findByText(/resolve queued changes/)).toBeTruthy();
+  expect(endHouseholdMembership).not.toHaveBeenCalled();
+  await leave();
+  expect(await screen.findByText(/Could not confirm membership/)).toBeTruthy();
+  expect(onLeft).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText("Confirm leaving")).toBeNull();
+  fireEvent.press(screen.getByLabelText("Show members"));
+  await leave();
+  await waitFor(() => expect(onLeft).toHaveBeenCalledTimes(1));
+  expect(endHouseholdMembership).toHaveBeenLastCalledWith(member.memberId);
 });

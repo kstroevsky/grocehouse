@@ -10,6 +10,7 @@ export interface PendingInvitation {
 export interface HouseholdMember {
   owner?: boolean;
   canInvite?: boolean;
+  canLeave?: boolean;
   pendingInvitation?: PendingInvitation;
   memberId: string;
   displayName: string;
@@ -63,4 +64,11 @@ export async function signOutOtherSessions(review: OtherSessionReview): Promise<
     method: "DELETE", headers: { "If-Match": `"${review.revision}"` },
   });
   if (result?.revoked !== review.count) throw new Error("Sign-out could not be confirmed");
+}
+
+export async function endHouseholdMembership(memberId: string): Promise<void> {
+  const result = await requestJson<{ ended: boolean }>(
+    `/household/members/${encodeURIComponent(memberId)}`, { method: "DELETE" },
+  );
+  if (result?.ended !== true) throw new Error("Membership change could not be confirmed");
 }

@@ -9,7 +9,7 @@ export async function issueInvitation(db: DatabaseSession, access: AccessContext
   const result = await db.query<{ expires_at: Date | string }>(
     `INSERT INTO household_invitations (household_id, member_id, invitation_hash, expires_at, session_hours)
      SELECT household_id, member_id, $3, now() + interval '24 hours', $4
-       FROM household_memberships WHERE household_id=$1 AND member_id=$2
+       FROM active_household_memberships WHERE household_id=$1 AND member_id=$2
      ON CONFLICT (household_id, member_id) DO UPDATE SET
        invitation_hash=excluded.invitation_hash, expires_at=excluded.expires_at,
        claim_hash=NULL, session_hours=excluded.session_hours
@@ -82,7 +82,7 @@ export async function inviteNewMember(db: Database, access: AccessContext, name:
     const result = await tx.query<{ id: string; expires_at: Date | string }>(
       `INSERT INTO household_invitations(household_id, issued_by, member_id, invited_name, invitation_hash, expires_at, session_hours)
        SELECT $1,$2,$3,$4,$5,now() + interval '24 hours',720
-       WHERE NOT EXISTS (SELECT 1 FROM household_memberships hm JOIN members m ON m.id=hm.member_id
+       WHERE NOT EXISTS (SELECT 1 FROM active_household_memberships hm JOIN members m ON m.id=hm.member_id
                          WHERE hm.household_id=$1 AND lower(trim(m.display_name))=lower($4))
        ON CONFLICT DO NOTHING RETURNING member_id AS id, expires_at`,
       [householdId, memberId, "member:" + randomUUID(), name, householdSessionTokenHash(code)],

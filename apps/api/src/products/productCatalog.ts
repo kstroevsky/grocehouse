@@ -472,7 +472,7 @@ export async function persistUsdaFoodMapping(
   ];
   await db.transaction(async (tx) => {
     const product = await tx.query(
-      `SELECT p.id FROM products p JOIN household_memberships m ON m.household_id=$2 AND m.member_id=$3
+      `SELECT p.id FROM products p JOIN active_household_memberships m ON m.household_id=$2 AND m.member_id=$3
         WHERE p.id=$1 AND p.kind='generic' AND (p.owner_household_id IS NULL OR p.owner_household_id=$2)
         FOR UPDATE OF p FOR SHARE OF m`, [productId, householdId, memberId]);
     if (!product.rows.length) throw apiError(404, "Generic product is no longer available.");

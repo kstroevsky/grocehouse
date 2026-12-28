@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ApiRequestError, fetchOtherSessions, signOutOtherSessions, type OtherSessionReview,
+import { endHouseholdMembership, ApiRequestError, fetchOtherSessions, signOutOtherSessions, type OtherSessionReview,
   cancelHouseholdInvitation, fetchHouseholdMembers, inviteHouseholdMember, type HouseholdMember, type PendingInvitation } from "../api";
 import { StatusBar } from "expo-status-bar";
 import { AppState, Pressable, ScrollView, Share, Text, TextInput, View } from "react-native";
@@ -9,6 +9,8 @@ import { styles } from "../ui/appStyles";
 export function HouseholdTransferScreen(props: {
   memberId: string;
   authenticated?: boolean;
+  canLeaveNow?(): Promise<boolean>;
+  onLeft?(): Promise<void>;
   expiresAt?: string;
   busy: boolean;
   message: string | null;
@@ -19,6 +21,7 @@ export function HouseholdTransferScreen(props: {
   onBack(): void;
 }) {
   const [members, setMembers] = useState<HouseholdMember[] | "loading" | "failed" | null>(null);
+  const [removing, setRemoving] = useState<HouseholdMember | null>(null);
   const [name, setName] = useState("");
   const [pending, setPending] = useState<PendingInvitation | null>(null);
   const [code, setCode] = useState<string | null>(null);
@@ -34,6 +37,7 @@ export function HouseholdTransferScreen(props: {
   }, []);
 
   async function loadMembers() {
+    setRemoving(null);
     setCode(null);
     setPending(null);
     setNotice(null);
@@ -45,6 +49,32 @@ export function HouseholdTransferScreen(props: {
       if (current?.canInvite) setPending(current.pendingInvitation ?? null);
     } catch {
       setMembers("failed");
+    }
+  }
+
+  async function confirmDeparture() {
+    if (!removing || !self || busy || !props.authenticated) return;
+    const leaving = removing.memberId === props.memberId;
+    setSaving(true);
+    setCode(null);
+    setRemoving(null);
+    setNotice(null);
+    try {
+      if (leaving && (!props.onLeft || !await props.canLeaveNow?.())) {
+        setNotice("Finish any receipt or transfer and resolve queued changes before leaving.");
+        return;
+      }
+      await endHouseholdMembership(removing.memberId);
+      if (leaving) await props.onLeft?.();
+      else {
+        setMembers(current => Array.isArray(current) ? current.filter(m => m.memberId !== removing.memberId) : current);
+        setNotice(`${removing.displayName} no longer has household access.`);
+      }
+    } catch {
+      setMembers(null);
+      setNotice("Could not confirm membership. Reload members before trying again.");
+    } finally {
+      setSaving(false);
     }
   }
 
@@ -96,13 +126,29 @@ export function HouseholdTransferScreen(props: {
           <Text style={styles.sectionTitle}>Household members</Text>
           {props.expiresAt ? <Text style={styles.note}>Your session expires {new Date(props.expiresAt).toLocaleString()}</Text> : null}
           {Array.isArray(members) ? members.map(member => (
-            <Text key={member.memberId}>{member.displayName}{member.memberId === props.memberId ? " (you)" : ""}{member.owner ? " · Owner" : ""}</Text>
+            <View key={member.memberId}>
+              <Text>{member.displayName}{member.memberId === props.memberId ? " (you)" : ""}{member.owner ? " · Owner" : ""}</Text>
+              {props.authenticated && self && !removing && (
+                self.owner && self.canInvite && member.memberId !== props.memberId
+                  ? <Button secondary label={`Remove ${member.displayName}`} disabled={busy} onPress={() => setRemoving(member)} />
+                  : member.memberId === props.memberId && self.canLeave
+                    ? <Button secondary label="Leave household" disabled={busy} onPress={() => setRemoving(member)} />
+                    : null
+              )}
+            </View>
           )) : null}
+          {removing ? <View style={styles.identityCard}>
+            <Text style={styles.itemName}>{removing.memberId === props.memberId ? "Leave this household?" : `Remove ${removing.displayName}?`}</Text>
+            <Text style={styles.warningText}>All household sessions for this member will end. Purchases and meals stay in history. Offline data stays on devices and unsent changes may be lost.</Text>
+            <Button label={removing.memberId === props.memberId ? "Confirm leaving" : "Confirm removal"}
+              disabled={busy} onPress={() => void confirmDeparture()} />
+            <Button secondary label="Keep membership" disabled={busy} onPress={() => setRemoving(null)} />
+          </View> : null}
           {members === "failed" ? <Text accessibilityRole="alert" style={styles.error}>Could not load household members. Check your connection and try again.</Text> : null}
           <Button secondary label={members === "loading" ? "Loading members…" : members ? "Refresh members" : "Show members"}
             onPress={() => void loadMembers()} disabled={busy} />
           {notice ? <Text accessibilityRole="alert" style={styles.note}>{notice}</Text> : null}
-          {self && self.canInvite ? (
+          {self && self.canInvite && !removing ? (
             <View style={styles.identityCard}>
               {pending ? <>
                 <Text style={styles.itemName}>Invitation for {pending.displayName}</Text>

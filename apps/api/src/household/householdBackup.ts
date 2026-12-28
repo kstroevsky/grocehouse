@@ -277,6 +277,8 @@ export async function exportHouseholdBackup(
 ): Promise<HouseholdBackupV1> {
   return db.transaction(async (tx) => {
     await tx.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+    const departed = await tx.query("SELECT 1 FROM household_departures WHERE household_id=$1 LIMIT 1", [householdId]);
+    if (departed.rows.length) throw Object.assign(new Error("Use V7 household transfer to preserve departed members"), { statusCode: 409 });
     return exportHouseholdBackupSnapshot(tx, householdId, exportedAt);
   });
 }

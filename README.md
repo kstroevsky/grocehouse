@@ -92,7 +92,7 @@ Headerless API requests use fixed legacy IDs only on loopback binds. A non-loopb
 
 ### Invite a new household member
 
-Apply migration 035 and enable authenticated sessions. The first member of a newly created household is the owner. For an existing household or a fresh installation restored from a portable archive, the operator must designate a current member once. Use the actual IDs with the intended database.
+Apply migrations through 036 and enable authenticated sessions. The first member of a newly created household is the owner. For an existing household or a fresh installation restored from a portable archive, the operator must designate a current member once. Use the actual IDs with the intended database.
 
 ```sh
 pnpm --filter @groceries/api household:set-owner -- home-a member-alex
@@ -103,6 +103,12 @@ pnpm --filter @groceries/api household:set-owner -- home-a member-alex
 3. On the other phone, paste the code in **Connect household**, review the names and choose **Join household**. The code expires after 24 hours. Acceptance creates a new member with a 30-day session and access to shared history and photos.
 
 Changing owners cancels the former owner’s outstanding invitation. Cancellation cannot remove someone who has already joined. Contact the operator for device recovery and session revocation.
+
+### Leave a household or remove a member
+
+In **Kitchen → Household → Show members**, a signed-in non-owner can choose **Leave household**. The owner can choose **Remove** next to another member. Review the name and confirm. If there is no designated owner, assign one first. An owner must transfer ownership through the operator before leaving.
+
+Finish receipts and transfers and sync outstanding changes first. Leaving checks this device for unfinished work. Removing someone remotely cannot check their phone. Departure ends their sessions and pending device invitations for this household. It keeps historical attribution and does not erase offline files. A new invitation creates a new identity. For a lost phone, use session recovery instead.
 
 ### Sign out other sessions
 
@@ -162,16 +168,16 @@ Receipt and recovery images selected on mobile are copied into app document stor
 
 ## Database and backups
 
-**Household transfer.** V6 includes reviewed stocktake finds and photo overlap groups. Upgrade the receiving API before exporting. Use a fresh V6 export from the original household when possible. V2–V5 cannot recover those decisions. Keep the installation and paired database/media recovery set until the restored household is verified. See the [transfer audit](docs/product-planning/roadmap-audit-2026-12-27.md).
+**Household transfer.** V7 records former members and includes reviewed stocktake finds and photo overlap groups. Upgrade the receiving API before exporting. Use a fresh V7 export from the original household when possible. V2–V5 cannot recover those decisions. Keep the installation and paired database/media recovery set until the restored household is verified. See the [transfer audit](docs/product-planning/roadmap-audit-2026-12-27.md).
 
-Apply migrations through `035_household_owners.sql` before starting the updated API. Migration `033_global_gtin_identity.sql` checks equivalent global barcode representations across product IDs. If `products_global_gtin_unique` fails, keep writers stopped and review the conflicting records against package evidence before retrying. Preserve both IDs and their histories. Never merge by name or price. Set `OPENFOODFACTS_CONTACT` to an operator contact for shared deployments.
+Apply migrations through `036_household_departures.sql` before starting the updated API. Migration `033_global_gtin_identity.sql` checks equivalent global barcode representations across product IDs. If `products_global_gtin_unique` fails, keep writers stopped and review the conflicting records against package evidence before retrying. Preserve both IDs and their histories. Never merge by name or price. Set `OPENFOODFACTS_CONTACT` to an operator contact for shared deployments.
 
 ### Recover a household on a fresh server
 
-For an existing destination membership, use normal authenticated import. On a new installation, recreating the same names manually gives different creation and join times. Use the original **V6** archive to establish the exporting identity first.
+For an existing destination membership, use normal authenticated import. On a new installation, recreating the same names manually gives different creation and join times. Use the original **V6 or V7** archive to establish the exporting identity first.
 
 1. Save the SHA-256 shown on the exporting phone and keep it separate from the archive. Confirm the household ID and exporting member ID against trusted enrollment records. Verify the source and ownership independently. A checksum alone cannot identify the sender.
-2. On the destination, migrate the intended database through 035. Keep the installation private until recovery is complete. Set `DATABASE_URL` to the destination and run the following from the repository root with the actual values.
+2. On the destination, migrate the intended database through 036. Keep the installation private until recovery is complete. Set `DATABASE_URL` to the destination and run the following from the repository root with the actual values.
 
 ```sh
 pnpm --filter @groceries/api household:prepare-restore -- "$HOUSEHOLD_ID" "$MEMBER_ID" "$ARCHIVE_PATH" "$EXPECTED_SHA256"

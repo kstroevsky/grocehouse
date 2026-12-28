@@ -1,3 +1,4 @@
+import { endMembership } from "../../household/memberAdmin.js";
 import { inviteNewMember } from "../../household/invitations.js";
 import { householdSessionBearerToken } from "../../household/sessionAccess.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
@@ -88,7 +89,7 @@ export function registerHouseholdRoutes(
     } & Record<string, unknown>>(
       `SELECT membership.member_id, member.display_name, o.member_id AS owner_id,
               i.member_id AS pending_id, i.invited_name, i.expires_at
-         FROM household_memberships membership
+         FROM active_household_memberships membership
          JOIN members member ON member.id=membership.member_id
          LEFT JOIN household_owners o ON o.household_id=membership.household_id AND o.member_id=membership.member_id
          LEFT JOIN household_invitations i ON i.household_id=o.household_id AND i.issued_by=o.member_id
@@ -102,12 +103,24 @@ export function registerHouseholdRoutes(
         memberId: row.member_id,
         displayName: row.display_name,
         ...(row.owner_id ? { owner: true } : {}),
+        ...(authenticated && row.member_id === access.memberId && !row.owner_id
+          && result.rows.some(member => member.owner_id) ? { canLeave: true } : {}),
         ...(authenticated && row.owner_id === access.memberId ? { canInvite: true } : {}),
         ...(row.pending_id && row.expires_at ? { pendingInvitation: {
           id: row.pending_id, displayName: row.invited_name, expiresAt: new Date(row.expires_at).toISOString(),
         } } : {}),
       })),
     };
+  });
+
+  app.delete<{ Params: { memberId: string } }>("/household/members/:memberId", async request => {
+    const actor = accessFor(request);
+    if (!householdSessionBearerToken(request.headers.authorization)) throw apiError(401, "Sign in to manage membership");
+    const result = await endMembership(db, actor, request.params.memberId);
+    if (result === "forbidden") throw apiError(403, "Only the owner can remove another member");
+    if (result === "owner-required") throw apiError(409, "Assign another owner before leaving");
+    if (result === "missing") throw apiError(404, "Active membership not found");
+    return { ended: true };
   });
 
   app.post("/household/invitations", { bodyLimit: 1024 }, async (request, reply) => {

@@ -702,6 +702,11 @@ test("cook shows attributed history for partly eaten active dishes without closi
   expect(screen.getByText("Loading meal history…")).toBeTruthy();
   view.rerender(makeScreen({ preparationId: dish.preparationId, detail, loading: false, error: null }));
   expect(screen.getByText(/Housemate.*recorded by Cook/)).toBeTruthy();
+  view.rerender(makeScreen({
+    preparationId: dish.preparationId, loading: false, error: null,
+    detail: { ...detail, formerMembers: [{ memberId: "member-other", displayName: "Sam" }] },
+  }));
+  expect(screen.getByText(/Sam \(former member\).*recorded by Cook/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "Ate all of Family soup" })).toBeEnabled();
   fireEvent.press(screen.getByRole("button", { name: `Hide ${name}` }));
   expect(onViewPreparedDishHistory).toHaveBeenLastCalledWith(dish);

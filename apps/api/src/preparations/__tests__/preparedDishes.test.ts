@@ -1,3 +1,4 @@
+import { endMembership, setHouseholdOwner } from "../../household/memberAdmin.js";
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { Database } from "../../db/client.js";
@@ -1056,4 +1057,32 @@ test("product decisions, pantry and cooking agree on partial panels, conflicts a
   await db.query(`UPDATE enrichment_fields SET value_json='{"basis":{"kind":"per_quantity","value":100,"unit":"ml","printedText":"100 ml"},"proteins_g":3.2}' WHERE id='panel-b'`);
   await db.query("UPDATE stock_lots SET normalized_unit='ml', acquired_quantity=250, remaining_quantity=250 WHERE id=$1", [lotId]);
   await check("ml", 250, 8, null);
+});
+
+test("departed diners retain meal attribution and replay but cannot receive new meals", async t => {
+  const { app, db } = await createTestServer();
+  t.after(() => app.close());
+  await seed(db);
+  const owner = { householdId, memberId: actorMemberId };
+  await setHouseholdOwner(db, owner);
+  const cooked = await cookPreparedDish(app);
+  const eat = (operationId: string, expectedRemaining: number) => app.inject({
+    method: "POST", url: `/preparations/${encodeURIComponent(cooked.preparationId)}/eat`, headers: headers(),
+    payload: { operationId, expectedRemaining, quantity: 1, unit: "piece", memberId: assignedMemberId,
+      eventAt: "2026-11-21T13:00:00.000Z" },
+  });
+  const first = await eat("before-departure", 2);
+  assert.equal(first.statusCode, 200, first.body);
+  assert.equal(await endMembership(db, owner, assignedMemberId), "ended");
+  const history = await app.inject({
+    method: "GET", url: `/preparations/${encodeURIComponent(cooked.preparationId)}`, headers: headers(),
+  });
+  assert.deepEqual(history.json().preparation.formerMembers, [{ memberId: assignedMemberId, displayName: "Assigned" }]);
+  const replay = await eat("before-departure", 2);
+  assert.deepEqual(replay.json().result, first.json().result);
+  assert.equal((await eat("after-departure", 1)).statusCode, 404);
+  const stats = await app.inject({ method: "GET", url: "/history/statistics", headers: headers() });
+  assert.deepEqual(stats.json().statistics.meals.members, [{
+    memberId: assignedMemberId, quantities: [{ unit: "piece", quantity: 1, mealCount: 1 }],
+  }]);
 });

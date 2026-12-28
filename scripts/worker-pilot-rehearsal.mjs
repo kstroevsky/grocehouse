@@ -156,7 +156,11 @@ try {
   assert.equal(roster.members.filter(m => m.memberId === issued.id && !m.owner).length, 1);
   assert.ok(roster.members.every(m => !m.canInvite));
   assert.equal((await send("/session", { token: claim.token })).memberId, issued.id);
-  console.log("PASS owner-only invitation, cancellation and new-member enrollment");
+  await send("/household/members/" + encodeURIComponent(issued.id), { token: second, method: "DELETE", status: 403 });
+  await send("/household/members/" + encodeURIComponent(issued.id), { method: "DELETE" });
+  await send("/session", { token: claim.token, status: 401 });
+  assert.ok((await send("/household/members")).members.every(m => m.memberId !== issued.id));
+  console.log("PASS owner-only invitation, cancellation, enrollment and removal");
 
   async function upload() {
     const body = new FormData();
@@ -246,7 +250,8 @@ try {
   assert.equal(archive.length, transfer.sizeBytes);
   assert.equal(createHash("sha256").update(archive).digest("hex"), transfer.sha256);
   const backup = JSON.parse(archive.toString("utf8"));
-  assert.equal(backup.formatVersion, 6);
+  assert.equal(backup.formatVersion, 7);
+  assert.deepEqual(backup.departedMemberIds, [issued.id]);
   assert.equal(backup.media.objects.length, 1);
   assert.deepEqual(Buffer.from(backup.media.objects[0].bytesBase64, "base64"), nativeReceiptBytes);
   assert.equal(backup.tables.purchases.length, 1);

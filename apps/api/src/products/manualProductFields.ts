@@ -52,7 +52,7 @@ export async function saveManualField(
   const hash = payloadHash(["product_manual_field", memberId, productId, command]);
   await lockOperationKey(tx, storageId);
   const allowed = await tx.query(
-    `SELECT p.id FROM products p JOIN household_memberships m ON m.household_id=$2 AND m.member_id=$3
+    `SELECT p.id FROM products p JOIN active_household_memberships m ON m.household_id=$2 AND m.member_id=$3
       WHERE p.id=$1 AND (p.owner_household_id IS NULL OR p.owner_household_id=$2)
       FOR UPDATE OF p FOR SHARE OF m`, [productId, householdId, memberId],
   );

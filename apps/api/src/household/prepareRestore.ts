@@ -32,7 +32,7 @@ export async function prepareHouseholdRestore(
       return buffer;
     });
     const archive = decodeHouseholdTransferBackup(await readHouseholdTransferJson(reader), householdId);
-    if (archive.formatVersion !== 6) throw new Error("Prepare a fresh V6 export from the source installation");
+    if (archive.formatVersion !== 6 && archive.formatVersion !== 7) throw new Error("Prepare a fresh household export from the source installation");
     householdTransferPendingState(archive, memberId);
     const home = archive.tables.households[0]!;
     const member = archive.tables.members.find(row => row.id === memberId);

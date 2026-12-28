@@ -29,7 +29,7 @@ export async function issueHouseholdSession(
   const result = await db.query<{ token_hash: string } & Record<string, unknown>>(
     `INSERT INTO household_sessions(token_hash, household_id, member_id, expires_at)
      SELECT $1, membership.household_id, membership.member_id, $4
-       FROM household_memberships membership
+       FROM active_household_memberships membership
       WHERE membership.household_id=$2 AND membership.member_id=$3
      RETURNING token_hash`,
     [householdSessionTokenHash(token), access.householdId, access.memberId, expiresAt.toISOString()],
@@ -60,7 +60,7 @@ export async function resolveHouseholdSession(
   } & Record<string, unknown>>(
     `SELECT session.household_id, session.member_id, session.expires_at
        FROM household_sessions session
-       JOIN household_memberships membership
+       JOIN active_household_memberships membership
          ON membership.household_id=session.household_id
         AND membership.member_id=session.member_id
       WHERE session.token_hash=$1

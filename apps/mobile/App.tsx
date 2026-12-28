@@ -1930,6 +1930,12 @@ function HouseholdApp(props: {
   if (screen === "transfer") {
     return <HouseholdTransferScreen
       authenticated={props.identity.kind === "session"}
+      canLeaveNow={async () => {
+        if (!db || receiptState.session || transferImportAttempt || householdState.pending || householdState.failedQueued) return false;
+        if (await readHouseholdTransferExportAttempt(db, access)) return false;
+        return (await unresolvedOutbox(db, access)).length === 0;
+      }}
+      onLeft={() => endAuthenticatedSession(null, false)}
       memberId={access.memberId}
       expiresAt={props.identity.kind === "session" ? props.identity.session.expiresAt : undefined}
       busy={actionFeedback.busy}

@@ -34,4 +34,5 @@ export const requiredMigrationNames = [
   "033_global_gtin_identity.sql",
   "034_household_invitations.sql",
   "035_household_owners.sql",
+  "036_household_departures.sql",
 ] as const;

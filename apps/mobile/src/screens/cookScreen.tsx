@@ -161,6 +161,10 @@ function PreparedDishHistoryView({
   onView?: (dish: PreparedDishSummary) => void;
 }) {
   const selectedHistory = history?.preparationId === dish.preparationId ? history : null;
+  function historyName(id: string) {
+    const former = selectedHistory?.detail?.formerMembers?.find(member => member.memberId === id);
+    return former ? `${former.displayName} (former member)` : memberName(id);
+  }
 
   return (
     <View>
@@ -182,15 +186,15 @@ function PreparedDishHistoryView({
           ) : null}
           {selectedHistory.detail.meals.map((meal) => (
             <Text key={meal.mealId} style={styles.note}>
-              {quantity(meal.quantity, meal.unit)} · {memberName(meal.memberId)} · {new Date(meal.eatenAt).toLocaleString()}
+              {quantity(meal.quantity, meal.unit)} · {historyName(meal.memberId)} · {new Date(meal.eatenAt).toLocaleString()}
               {meal.recordedByMemberId !== meal.memberId
-                ? ` · recorded by ${memberName(meal.recordedByMemberId)}` : ""}
+                ? ` · recorded by ${historyName(meal.recordedByMemberId)}` : ""}
               {meal.reversed ? " · reversed" : ""}
             </Text>
           ))}
           {selectedHistory.detail.closures.map((closure) => (
             <Text key={closure.closureId} style={styles.note}>
-              Discarded {quantity(closure.discardedQuantity, closure.unit)} · {new Date(closure.closedAt).toLocaleString()} · {memberName(closure.closedByMemberId)}
+              Discarded {quantity(closure.discardedQuantity, closure.unit)} · {new Date(closure.closedAt).toLocaleString()} · {historyName(closure.closedByMemberId)}
               {closure.reversed ? " · reversed" : ""}
             </Text>
           ))}

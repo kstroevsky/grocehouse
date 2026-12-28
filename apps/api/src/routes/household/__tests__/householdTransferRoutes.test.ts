@@ -164,6 +164,7 @@ test("pending media download validates member ownership, descriptor range and st
   const archive = Buffer.from(JSON.stringify({
     kind: HOUSEHOLD_BACKUP_KIND,
     formatVersion: HOUSEHOLD_TRANSFER_FORMAT_VERSION,
+    departedMemberIds: [],
     exportedAt: "2026-12-07T00:00:00.000Z",
     householdId: access.householdId,
     media: { content: HOUSEHOLD_TRANSFER_MEDIA_CONTENT, objects: [] },

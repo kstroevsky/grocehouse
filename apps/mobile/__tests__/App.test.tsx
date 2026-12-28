@@ -14,6 +14,7 @@ import {
   eatPreparedDish,
   freezePreparedDish,
   fetchHouseholdMembers,
+  endHouseholdMembership,
   fetchHouseholdStatistics,
   fetchPriceHistoryPage,
   fetchPurchaseHistoryPage,
@@ -117,6 +118,7 @@ jest.mock("../src/api/shopping", () => ({
 }));
 jest.mock("../src/api/household", () => ({
   fetchHouseholdMembers: jest.fn(),
+  endHouseholdMembership: jest.fn(),
 }));
 jest.mock("../src/api/inventory", () => ({
   fetchHouseholdStatistics: jest.fn(),
@@ -1792,6 +1794,39 @@ test("joining shows the household and member before activating a session", async
   } finally {
     if (previous === undefined) delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
     else process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = previous;
+  }
+});
+
+test("voluntary departure rechecks the durable queue before clearing the signed-in household", async () => {
+  const prior = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+  process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
+  const session = { token: "member-token", householdId: "home", memberId: "member:sam" };
+  jest.mocked(loadMobileSession).mockResolvedValue(session);
+  jest.mocked(fetchHouseholdMembers).mockResolvedValue([{ memberId: session.memberId, displayName: "Sam", canLeave: true }]);
+  jest.mocked(useMobileReceiptState).mockReturnValue({ ...jest.mocked(useMobileReceiptState)(), session: null, draft: null });
+  jest.mocked(unresolvedOutbox).mockResolvedValue([{
+    operation_id: "pending-use", kind: "consume", state: "pending", attempts: 0,
+    payload_json: "{}", payload_hash: "test", event_at: "2026-01-01T00:00:00Z",
+    last_error: null, next_retry_at: null,
+  }]);
+  try {
+    render(<App />);
+    fireEvent.press(await screen.findByRole("button", { name: "Household" }));
+    fireEvent.press(await screen.findByLabelText("Show members"));
+    fireEvent.press(await screen.findByLabelText("Leave household"));
+    fireEvent.press(screen.getByLabelText("Confirm leaving"));
+    expect(await screen.findByText(/resolve queued changes/)).toBeTruthy();
+    expect(endHouseholdMembership).not.toHaveBeenCalled();
+    jest.mocked(unresolvedOutbox).mockResolvedValue([]);
+    fireEvent.press(screen.getByLabelText("Leave household"));
+    fireEvent.press(screen.getByLabelText("Confirm leaving"));
+    expect(await screen.findByText("Connect household")).toBeTruthy();
+    expect(endHouseholdMembership).toHaveBeenCalledWith(session.memberId);
+    expect(clearMobileSession).toHaveBeenCalledTimes(1);
+    expect(revokeAndClearMobileSession).not.toHaveBeenCalled();
+  } finally {
+    if (prior === undefined) delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+    else process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = prior;
   }
 });
 
