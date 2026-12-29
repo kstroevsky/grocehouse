@@ -198,10 +198,10 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     return access;
   };
 
-  // Long media operations must recheck the same caller inside the write transaction.
-  const recheckAccess = async (request: FastifyRequest, tx: DatabaseSession) => {
+  // Recheck after storage I/O. Only writes need to lock the session through commit.
+  const recheckAccess = async (request: FastifyRequest, tx?: DatabaseSession) => {
     const expected = accessFor(request);
-    const current = await requireRequestAccess(tx, request, { ...accessOptions, lockForWrite: true });
+    const current = await requireRequestAccess(tx ?? db, request, { ...accessOptions, lockForWrite: Boolean(tx) });
     if (current.householdId !== expected.householdId || current.memberId !== expected.memberId) {
       throw apiError(401, "Household access changed during the request");
     }
