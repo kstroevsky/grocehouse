@@ -80,6 +80,7 @@ import {
   joinHousehold,
   previewInvitation,
   type InvitationPreview,
+  type PendingClaim,
   loadMobileSession,
   revokeAndClearMobileSession,
 } from "./src/household/mobileSession";
@@ -172,7 +173,8 @@ export default function App() {
     activateMobileRequestIdentity(legacyIdentity);
     return legacyIdentity;
   });
-  const [invitation, setInvitation] = useState<InvitationPreview | null>(null);
+  const [invitation, setInvitation] = useState<InvitationPreview | PendingClaim | null>(null);
+  const interruptedJoin = invitation !== null && "joining" in invitation;
   const [sessionBusy, setSessionBusy] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
 
@@ -185,6 +187,11 @@ export default function App() {
       .then((session) => {
         if (!active) return;
         if (!session) {
+          setIdentity(null);
+          return;
+        }
+        if ("joining" in session) {
+          setInvitation(session);
           setIdentity(null);
           return;
         }
@@ -210,7 +217,7 @@ export default function App() {
     if (sessionBusy || !invitation) return;
     setSessionBusy(true);
     try {
-      const result = sessionError ? await forgetPendingJoin(invitation) : null;
+      const result = sessionError || interruptedJoin ? await forgetPendingJoin(invitation) : null;
       setInvitation(null);
       setSessionError(result === "unconfirmed"
         ? "This phone forgot the join request. The server may still have an active session. Ask the household operator to check access."
@@ -223,7 +230,7 @@ export default function App() {
   }
 
   async function connectSession(token: string): Promise<void> {
-    if (sessionBusy) return;
+    if (sessionBusy || interruptedJoin) return;
     setSessionBusy(true);
     setSessionError(null);
     try {
@@ -249,8 +256,10 @@ export default function App() {
       loading={identity === undefined}
       busy={sessionBusy}
       error={sessionError}
-      invitation={invitation ? { householdName: invitation.householdName, memberName: invitation.memberName } : null}
-      onRetrySaved={restoreFailed ? () => {
+      invitation={invitation && !interruptedJoin ? { householdName: invitation.householdName, memberName: invitation.memberName } : null}
+      interruptedJoin={interruptedJoin}
+      onRetrySaved={restoreFailed || interruptedJoin ? () => {
+        setInvitation(null);
         setRestoreFailed(false);
         setSessionError(null);
         setIdentity(undefined);

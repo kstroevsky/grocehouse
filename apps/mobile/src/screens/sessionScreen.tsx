@@ -8,6 +8,7 @@ interface SessionScreenProps {
   busy: boolean;
   error: string | null;
   invitation: { householdName: string; memberName: string } | null;
+  interruptedJoin: boolean;
   onRetrySaved?(): void;
   onCancel(): void;
   onConnect(token: string): void;
@@ -26,6 +27,14 @@ export function SessionScreen(props: SessionScreenProps) {
             <ActivityIndicator />
             <Text style={styles.note}>Loading saved session…</Text>
           </View>
+        ) : props.interruptedJoin && props.onRetrySaved ? (
+          <>
+            <Text style={styles.note}>Your previous join could not be confirmed. Retry online to check whether it succeeded.</Text>
+            <Text style={styles.note}>Cancel asks the server to end this phone’s access. If the code was never used, you can enter it again.</Text>
+            {props.error ? <Text accessibilityRole="alert" style={styles.error}>{props.error}</Text> : null}
+            <Button label="Retry saved session" onPress={props.onRetrySaved} disabled={props.busy} />
+            <Button secondary label="Cancel join" onPress={props.onCancel} disabled={props.busy} />
+          </>
         ) : props.invitation ? (
           <>
             <Text style={styles.note}>Join {props.invitation.householdName} as {props.invitation.memberName}?</Text>

@@ -6,7 +6,7 @@ const SESSION_KEY = "grocehouse.household-session.v1";
 
 type StoredSession = MobileSessionIdentity & { apiBase?: string };
 
-type PendingClaim = { joining: true; token: string; apiBase: string };
+export type PendingClaim = { joining: true; token: string; apiBase: string };
 
 function parseStoredSession(value: string): StoredSession | PendingClaim | null {
   try {
@@ -94,7 +94,7 @@ export async function joinHousehold(preview: InvitationPreview): Promise<MobileS
   return installMobileSession(token);
 }
 
-export async function forgetPendingJoin(preview: InvitationPreview): Promise<"cleared" | "unconfirmed" | "not-pending"> {
+export async function forgetPendingJoin(preview: InvitationPreview | PendingClaim): Promise<"cleared" | "unconfirmed" | "not-pending"> {
   const stored = await SecureStore.getItemAsync(SESSION_KEY);
   const pending = stored && parseStoredSession(stored);
   if (!pending || !("joining" in pending) || pending.apiBase !== API_BASE || pending.token !== preview.token) {
@@ -117,7 +117,7 @@ export async function clearMobileSession(): Promise<void> {
   await SecureStore.deleteItemAsync(SESSION_KEY);
 }
 
-export async function loadMobileSession(allowOffline = false): Promise<MobileSessionIdentity | null> {
+export async function loadMobileSession(allowOffline = false): Promise<MobileSessionIdentity | PendingClaim | null> {
   const stored = await SecureStore.getItemAsync(SESSION_KEY);
   if (!stored) return null;
   const session = parseStoredSession(stored);
@@ -130,13 +130,16 @@ export async function loadMobileSession(allowOffline = false): Promise<MobileSes
   try {
     validatedSession = await validateMobileSession(session.token);
   } catch (error) {
+    // A restart may race an outstanding join. Keep its token for explicit retry
+    // or cancellation, even when the session is not visible to the server yet.
+    if ("joining" in session) return session;
     if (error instanceof ApiRequestError && error.status === 401) {
       await clearMobileSession();
       return null;
     }
     const unavailable = error instanceof ApiRequestTimeoutError
       || (error instanceof TypeError && error.message === "Network request failed");
-    if (!("joining" in session) && allowOffline && unavailable && session.apiBase === API_BASE && session.expiresAt
+    if (allowOffline && unavailable && session.apiBase === API_BASE && session.expiresAt
       && validExpiry(session.expiresAt) && Date.parse(session.expiresAt) > Date.now()) {
       return session;
     }

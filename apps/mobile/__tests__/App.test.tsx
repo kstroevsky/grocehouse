@@ -1940,6 +1940,37 @@ test("authenticated session bootstrap drains the old household lifecycle before 
   }
 });
 
+test.each(["Retry saved session", "Cancel join"])("an interrupted join after restart offers %s without granting access", async action => {
+  const prior = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+  process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
+  const claim = { joining: true as const, token: "p".repeat(43), apiBase: "https://grocehouse.test" };
+  jest.mocked(loadMobileSession).mockResolvedValueOnce(claim);
+  try {
+    render(<App />);
+    const button = await screen.findByLabelText(action);
+    expect(screen.queryByText(claim.token)).toBeNull();
+    expect(screen.queryByLabelText("Household session token")).toBeNull();
+    expect(createMobileHouseholdLifecycle).not.toHaveBeenCalled();
+    if (action === "Retry saved session") {
+      jest.mocked(loadMobileSession).mockResolvedValueOnce({ token: claim.token, householdId: "home", memberId: "alex" });
+      fireEvent.press(button);
+      expect(await screen.findByText("Kitchen")).toBeTruthy();
+      expect(forgetPendingJoin).not.toHaveBeenCalled();
+    } else {
+      jest.mocked(forgetPendingJoin).mockResolvedValueOnce("cleared");
+      fireEvent.press(button);
+      expect(await screen.findByLabelText("Household session token")).toBeTruthy();
+      expect(forgetPendingJoin).toHaveBeenCalledWith(claim);
+      expect(createMobileHouseholdLifecycle).not.toHaveBeenCalled();
+    }
+    expect(joinHousehold).not.toHaveBeenCalled();
+    expect(previewInvitation).not.toHaveBeenCalled();
+  } finally {
+    if (prior === undefined) delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+    else process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = prior;
+  }
+});
+
 test("retrying a saved session after startup failure never resubmits an invitation", async () => {
   const prior = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
   process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";

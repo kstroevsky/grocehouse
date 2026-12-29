@@ -213,8 +213,13 @@ test("invitation preview never persists the code and lost acceptance recovers vi
   expect(JSON.parse(pending)).toEqual({ joining: true, token: preview.token, apiBase: "https://grocehouse.test" });
   expect(jest.mocked(SecureStore.setItemAsync).mock.invocationCallOrder[0]).toBeLessThan(request.mock.invocationCallOrder[1]!);
   jest.mocked(SecureStore.getItemAsync).mockResolvedValue(pending);
+  // Startup can race the original acceptance transaction. A 401 is not final for a claim.
+  request.mockRejectedValueOnce(new ApiRequestError("not active", 401));
+  await expect(loadMobileSession(true)).resolves.toEqual(JSON.parse(pending));
   request.mockRejectedValueOnce(new TypeError("Network request failed"));
-  await expect(loadMobileSession(true)).rejects.toThrow("Network request failed");
+  await expect(loadMobileSession(true)).resolves.toEqual(JSON.parse(pending));
+  expect(SecureStore.deleteItemAsync).not.toHaveBeenCalled();
+  expect(SecureStore.setItemAsync).toHaveBeenCalledTimes(1);
   request.mockResolvedValueOnce({ householdId: "home", memberId: "pat" });
   await expect(loadMobileSession()).resolves.toEqual({ token: preview.token, householdId: "home", memberId: "pat", apiBase: "https://grocehouse.test" });
   expect(request.mock.calls.filter(([url]) => String(url).endsWith("/join"))).toHaveLength(1);
