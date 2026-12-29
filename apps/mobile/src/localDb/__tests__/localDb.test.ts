@@ -1447,32 +1447,78 @@ test("failed image recovery atomically replaces its command and survives restart
 });
 
 
+function queuedNativeSubmission(sessionId: string) {
+  return createNativeReceiptSubmission({
+    intakeId: sessionId,
+    purchaseDay: "2026-12-02",
+    sourceSha256: "a".repeat(64),
+    sourceContentType: "image/jpeg",
+    sourceSizeBytes: 123,
+    native: {
+      engine: "mlkit-latin-bundled",
+      imageWidth: 1000,
+      imageHeight: 2000,
+      rotationDegrees: 0,
+      coordinateSystem: "mlkit-image-pixels",
+      lines: [{
+        id: "line-1",
+        text: "SUMME",
+        bounds: { left: 100, top: 1700, right: 400, bottom: 1800 },
+        corners: null,
+        confidence: null,
+        elements: [],
+      }],
+    } satisfies NativeReceiptOcrResult,
+  });
+}
+
+test("restoring native media rebinds only matching bytes and preserves the queued OCR attempt", async () => {
+  const h = await openMigratedDatabase();
+  try {
+    const db = h.database;
+    const suffix = ".heic-" + "c".repeat(64) + ".jpg";
+    const session = await createReceiptSession(db, householdA, {
+      uri: "file:///receipt-sources/receipt-old" + suffix, name: "original.jpg",
+    });
+    const operationId = `receipt-draft:${session.id}`;
+    const nativeSubmission = queuedNativeSubmission(session.id);
+    const payload = { sessionId: session.id, uri: session.source_uri, originalName: session.source_name, nativeSubmission };
+    await enqueueOperation(db, householdA, { operationId, kind: "receipt_native_create", payload });
+    await markOperationSending(db, householdA, operationId);
+    const digest = { sha256: nativeSubmission.imageSha256, sizeBytes: 123, contentType: "image/jpeg" as const };
+    const source = { uri: "file:///receipt-sources/receipt-new" + suffix, name: "renamed.jpg", digest };
+    const restore = (replacement = source) => replaceReceiptSessionSource(db, householdA, session.id, replacement);
+    await assert.rejects(restore(), /being sent/);
+    await markOperationFailed(db, householdA, operationId, "missing media");
+    const before = (await outboxOperation(db, householdA, operationId))!;
+    await assert.rejects(restore({ ...source, uri: "file:///other.jpg" }), /match/);
+    await assert.rejects(restore({ ...source, uri: source.uri.replace("c".repeat(64), "d".repeat(64)) }), /match/);
+    await assert.rejects(replaceReceiptSessionSource(db, householdA, session.id, {
+      ...source, digest: { ...digest, contentType: "image/png" },
+    }), /match/);
+    await assert.rejects(restore({ ...source, digest: { ...digest, sha256: "b".repeat(64) } }), /match/);
+    await assert.rejects(restore({ ...source, digest: { ...digest, sizeBytes: 124 } }), /match/);
+    h.failNextRunContaining("UPDATE receipt_sessions");
+    await assert.rejects(restore(), /Injected SQLite failure/);
+    assert.equal((await activeReceiptSession(db, householdA))?.source_uri, session.source_uri);
+    assert.deepEqual(await outboxOperation(db, householdA, operationId), before);
+
+    const restored = await restore();
+    assert.equal(restored.source_uri, source.uri);
+    assert.equal(restored.source_name, session.source_name);
+    const expected = serializeOutboxPayload({ ...payload, uri: source.uri });
+    assert.deepEqual({ ...await outboxOperation(db, householdA, operationId) }, {
+      ...before, state: "pending", last_error: null, next_retry_at: null,
+      payload_json: expected.payloadJson, payload_hash: expected.payloadHash,
+    });
+  } finally { h.close(); }
+});
+
 test("failed native receipt recovery replaces its durable evidence atomically", async () => {
   const h = await openMigratedDatabase();
   try {
     const session = await createReceiptSession(h.database, householdA, { uri: "file:///native.jpg", name: "native.jpg" });
-    const nativeSubmission = createNativeReceiptSubmission({
-      intakeId: session.id,
-      purchaseDay: "2026-12-02",
-      sourceSha256: "a".repeat(64),
-      sourceContentType: "image/jpeg",
-      sourceSizeBytes: 123,
-      native: {
-        engine: "mlkit-latin-bundled",
-        imageWidth: 1000,
-        imageHeight: 2000,
-        rotationDegrees: 0,
-        coordinateSystem: "mlkit-image-pixels",
-        lines: [{
-          id: "line-1",
-          text: "SUMME",
-          bounds: { left: 100, top: 1700, right: 400, bottom: 1800 },
-          corners: null,
-          confidence: null,
-          elements: [],
-        }],
-      } satisfies NativeReceiptOcrResult,
-    });
+    const nativeSubmission = queuedNativeSubmission(session.id);
     const imageId = `receipt-draft:${session.id}`;
     await enqueueOperation(h.database, householdA, {
       operationId: imageId,

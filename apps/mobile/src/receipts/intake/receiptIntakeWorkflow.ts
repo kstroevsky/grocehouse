@@ -516,6 +516,10 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
       originalName: session.source_name,
     };
     const existing = await runtime.outboxOperation(operationId);
+    // A previous upload can still be reconciled from the server without a local original.
+    if (!existing && receiptOriginalDigest(session.source_uri) && !runtime.receiptSourceAvailable(session.source_uri + ".heic")) {
+      throw new Error("Restore the missing HEIC original before starting receipt analysis.");
+    }
     let savedAttemptNotice: string | null = null;
     if (existing?.kind === "receipt_draft_create" || existing?.kind === "receipt_native_create") {
       let savedPayload: unknown;

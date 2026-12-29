@@ -3,6 +3,7 @@ import * as ImagePicker from "expo-image-picker";
 import { useEffect, useRef, useState } from "react";
 import { AppState, BackHandler, Platform } from "react-native";
 import type * as SQLite from "expo-sqlite";
+import { receiptOriginalDigest } from "@groceries/contracts";
 import type { AddStocktakeFoundItemRequest, ShoppingCommand, PreparationCommand, StocktakePhotoAnalysis } from "@groceries/contracts";
 import type { RecipeBatchIngredientOverride, RecipeDefinition, StocktakeSession, Unit } from "@groceries/domain";
 import {
@@ -1823,6 +1824,8 @@ function HouseholdApp(props: {
   if (screen === "intake") {
     return <ReceiptIntakeScreen
       session={receiptState.session}
+      originalMissing={Boolean(receiptState.session && receiptOriginalDigest(receiptState.session.source_uri)
+        && !retainedReceiptSourceAvailable(receiptState.session.source_uri + ".heic"))}
       sourceAvailable={receiptSourceAvailable}
       busy={actionFeedback.busy}
       databaseReady={Boolean(db)}

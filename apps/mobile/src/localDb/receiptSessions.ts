@@ -1,5 +1,5 @@
 import type { SQLiteDatabase } from "expo-sqlite";
-import { androidReceiptObservationSubmissionSchema } from "@groceries/contracts";
+import { androidReceiptObservationSubmissionSchema, nativeReceiptCommandSchema, receiptOriginalDigest } from "@groceries/contracts";
 import type { AccessContext } from "../household/accessContext";
 import { activeReceiptSessionKey } from "./keys";
 import { enqueueOperation, outboxOperation } from "./outboxStore";
@@ -171,31 +171,52 @@ export async function replaceReceiptSessionSource(
   db: SQLiteDatabase,
   access: AccessContext,
   sessionId: string,
-  source: { uri: string; name: string },
+  source: { uri: string; name: string; digest?: { sha256: string; sizeBytes: number; contentType: string } },
 ): Promise<ReceiptSessionRow> {
-  const current = await receiptSession(db, access, sessionId);
-  if (current && isManualReceiptSource(current.source_uri)) throw new Error("Manual purchase sessions have no receipt image.");
-  if (current?.pending_manual_recovery) throw new Error("Finish the queued manual recovery before replacing its source.");
-  const updatedAt = new Date().toISOString();
-  const updated = await db.runAsync(
-    `UPDATE receipt_sessions
-        SET source_uri=?, source_name=?, updated_at=?
-      WHERE household_id=? AND member_id=? AND id=? AND status IN ('selected','review')
-        AND NOT EXISTS (SELECT 1 FROM outbox_items o WHERE o.household_id=receipt_sessions.household_id
-          AND o.member_id=receipt_sessions.member_id AND o.operation_id='receipt-manual-recovery:' || receipt_sessions.id)`,
-    source.uri,
-    source.name,
-    updatedAt,
-    access.householdId,
-    access.memberId,
-    sessionId,
-  );
-  if (updated.changes !== 1) {
-    throw new Error(`Receipt session ${sessionId} is not available for source recovery`);
-  }
-  const session = await receiptSession(db, access, sessionId);
-  if (!session) throw new Error(`Receipt session ${sessionId} could not be reloaded`);
-  return session;
+  let restored: ReceiptSessionRow | null = null;
+  await db.withExclusiveTransactionAsync(async tx => {
+    const current = await receiptSession(tx, access, sessionId);
+    if (!current || current.status === "confirmed") throw new Error("Receipt session unavailable for source recovery.");
+    if (isManualReceiptSource(current.source_uri)) throw new Error("Manual purchase sessions have no receipt image.");
+    if (current.pending_manual_recovery) throw new Error("Finish the queued manual recovery before replacing its source.");
+    const operationId = `receipt-draft:${sessionId}`;
+    const queued = await outboxOperation(tx, access, operationId);
+    if (queued?.state === "sending") throw new Error("Receipt analysis is already being sent.");
+    let name = source.name;
+    if (source.digest && queued?.kind !== "receipt_native_create") {
+      throw new Error("Receipt analysis changed during source recovery.");
+    }
+    if (queued?.kind === "receipt_native_create") {
+      // The OCR envelope and original filename are immutable. Only the private path can move.
+      const saved = nativeReceiptCommandSchema.parse(JSON.parse(queued.payload_json));
+      const submission = saved.nativeSubmission;
+      const previous = serializeOutboxPayload(saved);
+      if (saved.sessionId !== sessionId || saved.uri !== current.source_uri || saved.originalName !== current.source_name
+        || previous.payloadJson !== queued.payload_json || previous.payloadHash !== queued.payload_hash
+        || receiptOriginalDigest(saved.uri) !== receiptOriginalDigest(source.uri)
+        || source.digest?.sha256 !== submission.imageSha256 || source.digest.sizeBytes !== submission.imageSizeBytes
+        || source.digest.contentType !== submission.imageContentType) {
+        throw new Error("The replacement must match the saved receipt image and any retained HEIC original.");
+      }
+      name = saved.originalName;
+      const updated = serializeOutboxPayload({ ...saved, uri: source.uri });
+      const rebound = await tx.runAsync(
+        `UPDATE outbox_items SET payload_json=?, payload_hash=?, state='pending', last_error=NULL, next_retry_at=NULL
+          WHERE household_id=? AND member_id=? AND operation_id=? AND state IN ('pending','failed')`,
+        updated.payloadJson, updated.payloadHash, access.householdId, access.memberId, operationId,
+      );
+      if (rebound.changes !== 1) throw new Error("Receipt analysis changed during source recovery.");
+    }
+    const updated = await tx.runAsync(
+      `UPDATE receipt_sessions SET source_uri=?, source_name=?, updated_at=?
+        WHERE household_id=? AND member_id=? AND id=? AND status IN ('selected','review')`,
+      source.uri, name, new Date().toISOString(), access.householdId, access.memberId, sessionId,
+    );
+    if (updated.changes !== 1) throw new Error("Receipt session unavailable for source recovery.");
+    restored = await receiptSession(tx, access, sessionId);
+    if (!restored) throw new Error("Restored receipt session could not be reloaded.");
+  });
+  return restored!;
 }
 
 export async function markReceiptForReview(

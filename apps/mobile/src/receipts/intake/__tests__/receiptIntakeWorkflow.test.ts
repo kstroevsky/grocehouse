@@ -767,6 +767,17 @@ test("receipt analysis completion keeps durable state but does not reopen review
   assert.deepEqual(h.calls.screens, []);
 });
 
+test("a missing paired original stops new OCR before any command is queued", async () => {
+  const h = harness();
+  const uri = "file:///receipt-sources/receipt-pair.heic-" + "c".repeat(64) + ".jpg";
+  h.setCurrentSession(receiptSession("session-a", uri, "receipt.jpg"));
+  h.runtime.receiptSourceAvailable = path => path === uri;
+  h.runtime.recognizeReceiptImage = async () => assert.fail("must not recognize an incomplete pair");
+  h.runtime.digestReceiptSource = () => assert.fail("must not hash an incomplete pair");
+  await assert.rejects(createReceiptIntakeWorkflow(h.runtime).analyzeReceipt("2026-11-22"), /missing HEIC original/);
+  assert.deepEqual(h.calls.enqueued, []);
+});
+
 test("Android receipt analysis persists native evidence before replaying the immutable outbox operation", async () => {
   const h = harness();
   const order: string[] = [];

@@ -300,7 +300,12 @@ export function createMobileReceiptWorkflows(
     createManualSession: (evidence) => createManualReceiptSession(database, access, evidence),
     fetchIntakeStatus: fetchReceiptIntakeStatus,
     queueManualRecovery: (sessionId, evidence, expectedSource) => queueManualReceiptRecovery(database, access, sessionId, evidence, expectedSource),
-    replaceSessionSource: (sessionId, source) => replaceReceiptSessionSource(database, access, sessionId, source),
+    replaceSessionSource: async (sessionId, source) => {
+      // Hash outside the SQLite write transaction, only for a saved native attempt.
+      const queued = await outboxOperation(database, access, `receipt-draft:${sessionId}`);
+      const digest = queued?.kind === "receipt_native_create" ? state.digestReceiptSource?.(source.uri) : undefined;
+      return replaceReceiptSessionSource(database, access, sessionId, { ...source, digest });
+    },
     replaceQueuedReceiptDraftSource: (operationId, payload) => replaceReceiptDraftCreatePayload(
       database,
       access,

@@ -14,6 +14,7 @@ import { previewWithDepositCheck } from "../receipts/intake/previewNativeReceipt
 export function ReceiptIntakeScreen(props: {
   session: ReceiptSessionRow | null;
   sourceAvailable: boolean;
+  originalMissing?: boolean;
   busy: boolean;
   databaseReady: boolean;
   message: string | null;
@@ -118,12 +119,15 @@ export function ReceiptIntakeScreen(props: {
           <>
             {props.sourceAvailable ? (
               <Image source={{ uri: props.session.source_uri }} style={styles.receiptImage} resizeMode="contain" />
-            ) : (
+            ) : null}
+            {!props.sourceAvailable || props.originalMissing ? (
               <>
-                <Text style={styles.warningText}>Receipt image is no longer available on this device.</Text>
+                <Text style={styles.warningText}>{props.sourceAvailable
+                  ? "The HEIC original is missing. Restore the same receipt and choose Keep both before uploading."
+                  : "Receipt image is no longer available on this device."}</Text>
                 <Button label="Restore receipt image" onPress={props.onRestoreSource} disabled={props.busy || !props.databaseReady} />
               </>
-            )}
+            ) : null}
             <Text style={styles.subtitle}>{props.session.source_name}</Text>
             <Text style={styles.note}>Local receipt OCR with explicit review before purchase confirmation</Text>
             {props.requiresPurchaseDate ? (

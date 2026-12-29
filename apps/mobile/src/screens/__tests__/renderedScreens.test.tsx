@@ -4655,7 +4655,7 @@ test("receipt intake exposes the real image actions and disables them until the 
   expect(onChooseImage).toHaveBeenCalledTimes(1);
 });
 
-test("receipt intake offers source recovery and blocks analysis when retained media is missing", () => {
+test.each([false, true])("receipt intake offers restoration for missing media (JPEG still present: %s)", jpegPresent => {
   const onAnalyze = jest.fn();
   const onRestoreSource = jest.fn();
   render(
@@ -4663,7 +4663,8 @@ test("receipt intake offers source recovery and blocks analysis when retained me
       onSubmitManual={jest.fn()}
       onRetryManual={jest.fn()}
       session={receiptSessionForRender()}
-      sourceAvailable={false}
+      sourceAvailable={jpegPresent}
+      originalMissing={jpegPresent}
       busy={false}
       databaseReady
       message={null}
@@ -4676,8 +4677,14 @@ test("receipt intake offers source recovery and blocks analysis when retained me
     />,
   );
 
-  expect(screen.getByText("Receipt image is no longer available on this device.")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Analyze receipt" })).toBeDisabled();
+  if (jpegPresent) {
+    expect(screen.getByText(/HEIC original is missing/)).toBeTruthy();
+    // An existing attempt can still retrieve a draft accepted by the server.
+    expect(screen.getByRole("button", { name: "Analyze receipt" })).toBeEnabled();
+  } else {
+    expect(screen.getByText("Receipt image is no longer available on this device.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Analyze receipt" })).toBeDisabled();
+  }
   fireEvent.press(screen.getByRole("button", { name: "Restore receipt image" }));
   expect(onRestoreSource).toHaveBeenCalledTimes(1);
   expect(onAnalyze).not.toHaveBeenCalled();
