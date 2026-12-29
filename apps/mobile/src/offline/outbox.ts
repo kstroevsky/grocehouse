@@ -1,5 +1,6 @@
 import {
   createManualReceiptDraftRequestSchema,
+  manualReceiptRecoveryCommandSchema,
   parsePreparationCommand,
   parseShoppingCommand,
   type ReviewedReceiptRole,
@@ -22,7 +23,7 @@ import {
   printedLabelCommandSchema,
   type PrintedLabelCommand,
 } from "@groceries/contracts";
-import { manualReceiptOperationId, manualReceiptRecoveryOperationId, isManualReceiptSource } from "../localDb/receiptSessionSource";
+import { manualReceiptOperationId, manualReceiptRecoveryOperationId } from "../localDb/receiptSessionSource";
 import type { StocktakeSession } from "@groceries/domain";
 
 export type OutboxState = "pending" | "sending" | "failed";
@@ -87,20 +88,11 @@ export interface ManualReceiptRecoveryPayload extends ReceiptDraftCreatePayload 
 }
 
 export function manualReceiptRecoveryPayload(payload: unknown, operationId: string): ManualReceiptRecoveryPayload {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+  const parsed = manualReceiptRecoveryCommandSchema.safeParse(payload);
+  if (!parsed.success || operationId !== manualReceiptRecoveryOperationId(parsed.data.sessionId) || operationId.length > 200) {
     throw new InvalidOutboxOperationError(`Outbox operation ${operationId} has invalid manual recovery data`);
   }
-  const record = payload as Record<string, unknown>;
-  const sessionId = requiredString(record, "sessionId", operationId);
-  const uri = requiredString(record, "uri", operationId);
-  const originalName = requiredString(record, "originalName", operationId);
-  const parsed = createManualReceiptDraftRequestSchema.omit({ operationId: true }).safeParse(record.evidence);
-  if (operationId !== manualReceiptRecoveryOperationId(sessionId) || operationId.length > 200
-    || isManualReceiptSource(uri) || !parsed.success
-    || Object.keys(record).some(key => !["sessionId", "uri", "originalName", "evidence"].includes(key))) {
-    throw new InvalidOutboxOperationError(`Outbox operation ${operationId} has invalid manual recovery data`);
-  }
-  return { sessionId, uri, originalName, evidence: parsed.data };
+  return parsed.data;
 }
 
 export interface StockActionPayload extends StockActionEvidence {

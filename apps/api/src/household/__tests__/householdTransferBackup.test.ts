@@ -1566,6 +1566,25 @@ test("Transfer binds the pending native command to the original bytes and reject
     sizeBytes: nativeReceiptBytes.length, bytesBase64: nativeReceiptBytes.toString("base64"),
   };
   assert.deepEqual(decodeHouseholdTransferPendingMediaObjects([media], pending), [media]);
+  const recoveryId = `receipt-manual-recovery:${sessionId}`;
+  function recoveryState(intakeId: string) {
+    const json = canonicalJson({
+      sessionId, originalName: "receipt.png", uri: "file:///source.png",
+      nativeSubmission: { ...nativeSubmission, intakeId },
+      evidence: { storeName: "Market", purchasedAt: operation.eventAt, printedTotalMinor: 100,
+        lines: [{ label: "Milk", paidMinor: 100, quantity: { value: 1, unit: "piece" } }] },
+    });
+    return createHouseholdTransferPendingState(memberId, [{
+      ...operation, kind: "receipt_manual_intake_recover", operationId: recoveryId,
+      payloadJson: json, payloadHash: pendingPayloadDigest(json),
+    }]);
+  }
+  const recoveryMedia = { ...media, kind: "receipt_manual_intake_recover", operationId: recoveryId };
+  assert.deepEqual(decodeHouseholdTransferPendingMediaObjects([recoveryMedia], recoveryState(sessionId)), [recoveryMedia]);
+  assert.throws(() => recoveryState("another-intake"), /invalid manual receipt recovery/);
+  assert.throws(() => decodeHouseholdTransferPendingMediaObjects([{
+    ...recoveryMedia, sha256: "b".repeat(64),
+  }], recoveryState(sessionId)), /native receipt evidence/);
   const original = Buffer.from("paired HEIC bytes");
   const pairJson = canonicalJson({ sessionId, originalName: "receipt.png", nativeSubmission,
     uri: `file:///documents/receipt-sources/receipt-pair.heic-${sha256(original)}.jpg` });

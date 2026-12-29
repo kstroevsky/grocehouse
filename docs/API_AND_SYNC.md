@@ -365,6 +365,10 @@ Ship the API and compatible v20 readers before enabling `EXPO_PUBLIC_RECEIPT_OCR
 
 ### Checking the original image during manual recovery
 
+A pending `receipt_manual_intake_recover` keeps the original Android `nativeSubmission` when one exists. The manual recovery request sends only the manual evidence and operation ID. Household transfer carries the saved submission with the pending command and checks its intake ID, image digest and byte count. Discarding a rejected manual entry restores the native command in its original queue position. Its next retry checks the server before uploading. If the stored command or source identity cannot be verified, discard stops and retains the failed row.
+
+Update transfer readers on the API and receiving phones before transferring this form of pending work. Older readers may reject the additional field. Older manual recovery rows without a saved submission keep the image-only fallback. The original Android submission cannot be reconstructed from those rows.
+
 When the local image or paired original is missing, **Check receipt on server** uses the existing intake lookup. A completed Android attempt must match the queued submission fingerprint, processing image identity and any original digest before the app fetches its draft. The phone checks the processing image when present. A missing local copy does not require another upload. A mismatch leaves the queued command intact.
 
 After the server reports a failed native intake, the mobile app can show a row from the retained image beside a manual item. It validates the saved command and matches the session, source identity, byte count, SHA-256 and submission fingerprint. It uses the original user-entered calendar day, leaving the local time for the user to enter. The noon timestamp used to transport a calendar day is never presented as the purchase time.

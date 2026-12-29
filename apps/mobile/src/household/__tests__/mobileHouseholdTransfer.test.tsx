@@ -773,8 +773,12 @@ test("pending manual purchase transfers its exact evidence without requiring rec
   expect([...fileSystem.__files.keys()].some(uri => uri.includes("receipt-sources"))).toBe(false);
 });
 
-test.each(["receipt_manual_intake_recover", "receipt_native_create"] as const)(
-  "%s transfers its evidence and retained source into the destination receipt directory", async (kind) => {
+test.each([
+  ["receipt_manual_intake_recover", false],
+  ["receipt_manual_intake_recover", true],
+  ["receipt_native_create", true],
+] as const)(
+  "%s transfers its evidence and retained source (native OCR: %s)", async (kind, native) => {
   const stagedInput = prepareStagedExport();
   const sessionId = "receipt-session-transfer";
   const sourceHash = createHash("sha256").update(Buffer.from([7, 8, 9])).digest("hex");
@@ -792,7 +796,8 @@ test.each(["receipt_manual_intake_recover", "receipt_native_create"] as const)(
   };
   const payload = {
     originalName: "receipt.jpg", sessionId, uri,
-    ...(kind === "receipt_native_create" ? { nativeSubmission: createNativeReceiptSubmission({
+    ...(kind === "receipt_manual_intake_recover" ? { evidence } : {}),
+    ...(native ? { nativeSubmission: createNativeReceiptSubmission({
       intakeId: sessionId, purchaseDay: "2026-11-26", sourceSha256: sourceHash,
       sourceSizeBytes: 3, sourceContentType: "image/jpeg",
       native: {
@@ -801,7 +806,7 @@ test.each(["receipt_manual_intake_recover", "receipt_native_create"] as const)(
         lines: [{ id: "one", text: "Apple", confidence: 0, corners: null,
           bounds: { left: 0, top: 10, right: 40, bottom: 20 }, elements: [] }],
       },
-    }) } : { evidence }),
+    }) } : {}),
   };
   const { payloadJson } = serializeOutboxPayload(payload);
   const pendingState = {

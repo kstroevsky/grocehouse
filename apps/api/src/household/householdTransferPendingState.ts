@@ -1,4 +1,4 @@
-import { printedLabelCommandSchema, receiptPriceCheckCommandSchema, nativeReceiptCommandSchema, parseShoppingCommand, parsePreparationCommand, createManualReceiptDraftRequestSchema, receiptLineQuantityCommandSchema, receiptPurchaseDateCommandSchema } from "@groceries/contracts";
+import { manualReceiptRecoveryCommandSchema, printedLabelCommandSchema, receiptPriceCheckCommandSchema, nativeReceiptCommandSchema, parseShoppingCommand, parsePreparationCommand, createManualReceiptDraftRequestSchema, receiptLineQuantityCommandSchema, receiptPurchaseDateCommandSchema } from "@groceries/contracts";
 import { canonicalJson } from "../canonicalJson.js";
 
 export const HOUSEHOLD_TRANSFER_PENDING_STATE_CONTENT = "mobile_outbox_v1";
@@ -123,13 +123,8 @@ function decodePendingOperation(value: unknown, index: number): HouseholdTransfe
     }
   }
   if (kind === "receipt_manual_intake_recover") {
-    const payload = objectValue(parsedPayload, `${label}.payloadJson`);
-    const sessionId = requiredString(payload.sessionId, `${label}.sessionId`);
-    const uri = requiredString(payload.uri, `${label}.uri`);
-    requiredString(payload.originalName, `${label}.originalName`);
-    if (operationId !== `receipt-manual-recovery:${sessionId}` || operationId.length > 200 || uri === "manual:purchase"
-      || Object.keys(payload).some(key => !["sessionId", "uri", "originalName", "evidence"].includes(key))
-      || !createManualReceiptDraftRequestSchema.omit({ operationId: true }).safeParse(payload.evidence).success) {
+    const command = manualReceiptRecoveryCommandSchema.safeParse(parsedPayload);
+    if (!command.success || operationId !== `receipt-manual-recovery:${command.data.sessionId}` || operationId.length > 200) {
       throw new Error(`${label} has invalid manual receipt recovery data`);
     }
   }

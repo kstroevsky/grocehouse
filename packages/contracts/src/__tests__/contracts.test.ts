@@ -68,6 +68,7 @@ test("package root preserves every runtime schema export", () => {
     "linkStocktakeFoundItemRequestSchema",
     "manualProductFieldCommandSchema",
     "manualProductFieldRequestSchema",
+    "manualReceiptRecoveryCommandSchema",
     "minimumStockRuleRequestSchema",
     "moneySchema",
     "nativeReceiptCommandSchema",

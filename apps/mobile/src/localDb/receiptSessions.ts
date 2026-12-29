@@ -117,8 +117,9 @@ export async function queueManualReceiptRecovery(
     }
     const payload = manualReceiptRecoveryPayload({ sessionId, uri: session.source_uri, originalName: session.source_name, evidence }, operationId);
     const existing = await outboxOperation(transaction, access, operationId);
-    const serialized = serializeOutboxPayload(payload);
     if (existing) {
+      const saved = manualReceiptRecoveryPayload(JSON.parse(existing.payload_json), operationId);
+      const serialized = serializeOutboxPayload({ ...payload, nativeSubmission: saved.nativeSubmission });
       if (existing.kind !== "receipt_manual_intake_recover" || existing.payload_json !== serialized.payloadJson || existing.payload_hash !== serialized.payloadHash) {
         throw new Error("The queued manual recovery already has different purchase evidence.");
       }
@@ -153,6 +154,8 @@ export async function queueManualReceiptRecovery(
       || (hasNativeSubmission && (!nativeSubmission?.success || nativeSubmission.data.intakeId !== sessionId))) {
       throw new Error("The selected receipt image differs from the original analysis source. Retry the original analysis before manual recovery.");
     }
+    const serialized = serializeOutboxPayload(nativeSubmission?.success
+      ? { ...payload, nativeSubmission: nativeSubmission.data } : payload);
     // Replace the command in place so later queued work cannot overtake the recovery.
     const updated = await transaction.runAsync(
       `UPDATE outbox_items SET operation_id=?, kind='receipt_manual_intake_recover', payload_json=?, payload_hash=?,

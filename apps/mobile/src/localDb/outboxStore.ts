@@ -5,6 +5,7 @@ import {
   assertOperationPayloadCompatible,
   manualReceiptDraftPayload,
   manualReceiptRecoveryPayload,
+  payloadDigest,
   recoveredOutboxState,
   replayablePendingPrefix,
   serializeOutboxPayload,
@@ -599,12 +600,33 @@ export async function discardFailedOperation(
         access.householdId, access.memberId, sessionId, MANUAL_RECEIPT_SOURCE_URI,
       );
       if (!session) throw new Error("The original receipt intake is unavailable for recovery.");
-      const payload = serializeOutboxPayload({ sessionId, uri: session.source_uri, originalName: session.source_name });
+      const source = { sessionId, uri: session.source_uri, originalName: session.source_name };
+      // Invalid manual fields may be discarded, but damaged evidence must never become an image-only upload.
+      if (payloadDigest(row.payload_json) !== row.payload_hash) throw new Error("The saved recovery data changed.");
+      let saved;
+      try {
+        saved = JSON.parse(row.payload_json);
+      } catch {
+        throw new Error("The saved recovery data is unreadable.");
+      }
+      if (saved?.sessionId !== sessionId || saved.uri !== source.uri || saved.originalName !== source.originalName) {
+        throw new Error("The original receipt source changed during manual recovery.");
+      }
+      let nativeSubmission;
+      if (saved.nativeSubmission !== undefined) {
+        const command = nativeReceiptCommandSchema.safeParse({ ...source, nativeSubmission: saved.nativeSubmission });
+        if (!command.success) {
+          throw new Error("Cannot restore the saved Android receipt evidence.");
+        }
+        nativeSubmission = command.data.nativeSubmission;
+      }
+      const payload = serializeOutboxPayload(nativeSubmission ? { ...source, nativeSubmission } : source);
       const restored = await transaction.runAsync(
-        `UPDATE outbox_items SET operation_id=?, kind='receipt_draft_create', payload_json=?, payload_hash=?,
+        `UPDATE outbox_items SET operation_id=?, kind=?, payload_json=?, payload_hash=?,
           state='pending', attempts=1, last_error=NULL, next_retry_at=NULL
           WHERE household_id=? AND member_id=? AND operation_id=? AND state='failed'`,
-        `receipt-draft:${sessionId}`, payload.payloadJson, payload.payloadHash, access.householdId, access.memberId, operationId,
+        `receipt-draft:${sessionId}`, nativeSubmission ? "receipt_native_create" : "receipt_draft_create",
+        payload.payloadJson, payload.payloadHash, access.householdId, access.memberId, operationId,
       );
       if (restored.changes !== 1) throw new Error("The recovery command changed during discard.");
       return;

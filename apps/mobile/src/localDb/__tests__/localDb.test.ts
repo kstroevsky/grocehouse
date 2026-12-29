@@ -1580,6 +1580,49 @@ test("failed native receipt recovery replaces its durable evidence atomically", 
     const recovery = await outboxOperation(h.database, householdA, `receipt-manual-recovery:${session.id}`);
     assert.equal(recovery?.kind, "receipt_manual_intake_recover");
     assert.equal((await activeReceiptSession(h.database, householdA))?.pending_manual_recovery, 1);
+    await queueManualReceiptRecovery(h.database, householdA, session.id, manualEvidence, {
+      uri: session.source_uri, name: session.source_name,
+    });
+    const recoveryId = recovery!.operation_id;
+    await dispatchOutboxOperation(recovery!, createMobileReplayTransport({
+      fetchDraft: async id => ({ id } as ReviewDraft),
+      recoverFailedReceiptIntake: async (id, body) => {
+        assert.equal(id, session.id);
+        assert.deepEqual(body, { ...manualEvidence, operationId: recoveryId });
+        return { id: "manual-draft" } as ReviewDraft;
+      },
+    }));
+    const destination = await openMigratedDatabase();
+    try {
+      const [pending] = await snapshotHouseholdTransferPendingOutbox(h.database, householdA);
+      const uri = "file:///restored/recovery.jpg";
+      const rewritten = serializeOutboxPayload({ ...JSON.parse(pending!.payloadJson), uri });
+      await restoreHouseholdTransferPendingOutbox(destination.database, householdA, {
+        content: "mobile_outbox_v1", memberId: householdA.memberId, operations: [{ ...pending!, ...rewritten }],
+      });
+      await markOperationSending(destination.database, householdA, recoveryId);
+      await markOperationFailed(destination.database, householdA, recoveryId, "Invalid manual entry");
+      const replacePayload = async (data: unknown) => {
+        const serialized = serializeOutboxPayload(data);
+        await destination.database.runAsync(
+          "UPDATE outbox_items SET payload_json=?,payload_hash=? WHERE operation_id=?",
+          serialized.payloadJson, serialized.payloadHash, recoveryId,
+        );
+      };
+      const saved = JSON.parse(rewritten.payloadJson);
+      await replacePayload({ ...saved, nativeSubmission: { ...nativeSubmission, intakeId: "another-intake" } });
+      await assert.rejects(discardFailedOperation(destination.database, householdA, recoveryId), /Android receipt evidence/);
+      assert.equal(await outboxOperation(destination.database, householdA, imageId), null);
+      await replacePayload({ ...saved, evidence: {} });
+      await discardFailedOperation(destination.database, householdA, recoveryId);
+      const retry = (await outboxOperation(destination.database, householdA, imageId))!;
+      assert.equal(retry.kind, "receipt_native_create");
+      assert.deepEqual(JSON.parse(retry.payload_json), {
+        sessionId: session.id, originalName: session.source_name, uri, nativeSubmission,
+      });
+      assert.equal(retry.attempts, 1);
+      assert.equal(await outboxOperation(destination.database, householdA, recoveryId), null);
+    } finally { destination.close(); }
   } finally { h.close(); }
 });
 
