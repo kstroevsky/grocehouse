@@ -192,6 +192,12 @@ The API rechecks the caller after creating an export, finalizing a staged export
 
 After restoring media, staged import finalization locks the destination household and rechecks the caller’s membership and session inside the database transaction. If the session was revoked during media processing, the request returns HTTP 401 without inserting household records or returning pending work. Verified media objects may already exist in storage. An authorized session for the same member can retry the staged import and reuse those objects.
 
+### Local transfer ownership
+
+SQLite version 9 uses a JSON tuple of the record kind, household ID and member ID whenever either identifier contains a colon. Other identities keep their existing keys. This isolates import and export attempts, active receipt pointers and both sync revisions. The server archive format is unchanged.
+
+The migration moves a colon-delimited active receipt pointer only when its key and session ID match exactly one receipt row. Older ambiguous transfer records lack separate identity fields. They remain untouched and cannot be resumed by guessing the owner. Affected accounts refresh their sync revisions on the next sync. The migration leaves queued commands, receipt rows and local files intact.
+
 For exports containing pending receipt media, mobile retains the staged input in private document storage and records its URI, size, digest and nullable session ID in member-scoped SQLite before requesting a server session. Selecting an export destination again resumes the original pending-work snapshot. The member-scoped `GET /household/transfer/export-inputs/:sessionId` reports received and missing chunks. A missing or expired session is recreated from the verified retained bytes. The local attempt is cleared after the downloaded archive passes size and digest checks or when staging returns a definitive 413. Finalization publishes a first-writer-wins mapping from the authorized input session to a complete export. Retries reuse that export after the mapping is published, including when the response is lost. Concurrent builds or interruption before mapping publication can leave unused complete exports; those expire under normal staging retention. Interrupted private-file cleanup remains a separate recovery concern.
 
 ## 4. Offline writes — only when the product supports them

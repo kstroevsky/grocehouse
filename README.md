@@ -174,7 +174,9 @@ After the primary queue retries are exhausted, Cloudflare routes the message to 
 
 ## Offline state and compatibility
 
-The mobile SQLite schema is currently version `6`. Durable outbox rows are scoped to household/member identity and survive restart for replay. Receipt sessions and local household/cache projections use the same local database ownership boundary.
+The mobile SQLite schema is currently version `9`. Durable outbox rows are scoped to household/member identity and survive restart for replay. Receipt sessions and local household/cache projections use the same local database ownership boundary.
+
+Before upgrading a pre-beta installation, finish interrupted household transfers and keep the original archive. If either ID contains a colon, older transfer records cannot prove who owns them. Version 9 preserves the files but does not automatically resume those transfers. Select the original archive again for import or start a fresh export. See [local transfer ownership](docs/API_AND_SYNC.md#local-transfer-ownership).
 
 Receipt and recovery images selected on mobile are copied into app document storage before their durable outbox/session reference is created. Those local copies are transport staging files. Successful replay releases them only after the durable outbox row is cleared, and explicit discard removes the durable row before local cleanup. They are not part of the server backup set.
 
