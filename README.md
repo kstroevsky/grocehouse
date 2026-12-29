@@ -240,11 +240,22 @@ tar -C "$RECOVERY_MEDIA_DIR" -xf "$RECOVERY_MEDIA_ARCHIVE"
 DATABASE_URL="$RECOVERY_DATABASE_URL" pnpm db:migrate
 ```
 
+### Invalidate access after a full database restore
+
+A database snapshot can bring back sessions and invitations withdrawn after the snapshot. Keep the recovered API and queue workers offline. Complete migrations on the restore target, verify the media, and set `RECOVERY_DATABASE_URL` to the **isolated destination**. For PGlite use `pglite:` followed by the absolute path of the restored directory. For PostgreSQL use a direct URL with an explicit database name. Keep `DATABASE_URL` pointing to the original database for the comparison check.
+
+1. Run `pnpm db:recovery:access` to inspect counts of active sessions, outstanding invitation records and owner assignments. This is the default, read-only action.
+2. Independently confirm the destination. The command rejects the configured database and common URL or path aliases, but cannot distinguish every DNS alias, proxy or connection pool.
+3. On the isolated destination only, run `pnpm db:recovery:access --invalidate`. This revokes all unrevoked sessions and cancels all invitations, including prepared claims, across **every household** in one transaction. Run the inspection again and verify zero sessions and invitations.
+4. Reconcile owners, memberships and departures against trusted records of changes since the snapshot. Invalidation preserves the snapshot’s identity records. Reissue access only to verified members. Enable authenticated sessions before routing traffic. Offline copies on devices cannot be erased by this command.
+
+Do not repeat invalidation after issuing new credentials. It would also revoke them. This procedure applies to full database restores. Portable household transfers exclude access credentials.
+
 The server media namespace is content-addressed and currently has no automatic garbage collection. A process interruption or a race after filesystem publication and before the database reference commits can leave an unreferenced object. Do not delete unreferenced digests by age alone. Any future reconciliation must compare database references, allow a grace window for in-flight writers, and preserve shared duplicate content.
 
 The logical household backup API has a 4 MiB payload envelope. Backups within that envelope can be exported, validated and imported through the household backup routes. Larger households receive HTTP 413 guidance to use the recovery procedure for the active database kind plus retained receipt media. The v1 logical payload remains unchanged.
 
-Run both disposable recovery rehearsals with these commands. The PGlite rehearsal snapshots and restores the default database together with retained media, checks the same representative durable state as the PostgreSQL rehearsal, and exercises missing and corrupt media. The PostgreSQL rehearsal additionally restores a schema-020 archive before applying migrations 021–022.
+Run both disposable recovery rehearsals with these commands. Both use disposable databases and media directories. They demonstrate that restoring an older snapshot revives revoked credentials, invalidate them on the isolated target, and check owner and departure records, ledger state, and missing or corrupt media. The PostgreSQL rehearsal also upgrades a schema-020 archive through the current migrations.
 
 ```bash
 pnpm db:recovery:verify:pglite

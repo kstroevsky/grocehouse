@@ -143,6 +143,8 @@ The bundled Worker rehearsal now also exercises an unavailable PostgreSQL databa
 
 The [transaction pool rehearsal](roadmap-audit-2026-12-27.md#transaction-pooling) passed the Worker workflows with a restricted PostgreSQL login and session state cleared after each transaction. Keep direct migration credentials separate from the Worker login.
 
+Full database restores require [credential invalidation](../../README.md#invalidate-access-after-a-full-database-restore) before issuing fresh access. Both local recovery rehearsals check that a restored session and two invitations are invalidated while the owner and former membership are preserved.
+
 Fresh-server [identity recovery](../../README.md#recover-a-household-on-a-fresh-server) has local evidence on PGlite and PostgreSQL 18. The authenticated transfer restored the roster and receipt bytes, rejected the old session, copied no owner grants or invitations and inserted zero rows on replay. Physical transfer and the hosted runtime remain open.
 
 The independent pilot remains open. The [Worker configuration](../../apps/api/wrangler.jsonc) still has a placeholder Hyperdrive ID. Verify a real binding with query caching disabled, the intended compatibility date, both R2 buckets and the queue chain on the authorized HTTPS deployment. Then measure accumulated-history transfer capacity and memory and complete household acceptance. The [local rehearsal](../../README.md#local-worker-rehearsal) does not establish those results.

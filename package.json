@@ -17,6 +17,7 @@
     "db:backup": "bash scripts/db-backup.sh",
     "db:backup:pglite": "pnpm --filter @groceries/api db:pglite:backup",
     "db:restore:pglite": "pnpm --filter @groceries/api db:pglite:restore",
+    "db:recovery:access": "node --import tsx scripts/restored-access.mjs",
     "db:recovery:verify": "bash scripts/postgres-recovery-rehearsal.sh",
     "db:recovery:verify:pglite": "bash scripts/pglite-recovery-rehearsal.sh",
     "fixtures:write": "pnpm --filter @groceries/testing fixtures:write",
