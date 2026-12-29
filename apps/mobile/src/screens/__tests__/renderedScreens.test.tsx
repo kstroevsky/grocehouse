@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-
 import { eur, type ReceiptLineCandidate, type RecipeDefinition, type StocktakeSession } from "@groceries/domain";
 import { AppState, Image, ScrollView, SectionList, View } from "react-native";
 import type { MovementItem, PantryItem, PreparedDishDetail, PreparedDishSummary, PriceHistoryItem, ProductDetail, RecipePreview, ReviewDraft, ShoppingIntent } from "../../api";
+import { MISSING_RECEIPT_SOURCE_URI } from "../../localDb/receiptSessionSource";
 import type { OutboxRow, ReceiptSessionRow } from "../../localDb";
 import type { OutboxRecord } from "../../offline/outbox";
 import { createStocktakeActions, type StocktakeActionsRuntime } from "../../stocktake/stocktakeActions";
@@ -4653,6 +4654,27 @@ test("receipt intake exposes the real image actions and disables them until the 
   fireEvent.press(screen.getByRole("button", { name: "Choose receipt image" }));
   expect(onTakePhoto).toHaveBeenCalledTimes(1);
   expect(onChooseImage).toHaveBeenCalledTimes(1);
+});
+
+test("a fresh replacement session offers restoration without looking up an unsent receipt", () => {
+  const session = { ...receiptSessionForRender(), source_uri: MISSING_RECEIPT_SOURCE_URI };
+  const onResumeReview = jest.fn();
+  const view = render(<KitchenScreen {...kitchenProps({ session, onResumeReview })} />);
+  expect(screen.getByText("Receipt image needed")).toBeTruthy();
+  fireEvent.press(screen.getByRole("button", { name: "Continue receipt" }));
+  expect(onResumeReview).toHaveBeenCalledTimes(1);
+
+  view.unmount();
+  const restore = jest.fn();
+  render(<ReceiptIntakeScreen session={session} sourceAvailable={false}
+    busy={false} databaseReady message={null} error={null}
+    onCheckManualRecovery={jest.fn()} onAnalyze={jest.fn()} onSubmitManual={jest.fn()}
+    onRetryManual={jest.fn()} onTakePhoto={jest.fn()} onChooseImage={jest.fn()}
+    onRestoreSource={restore} onBack={jest.fn()} />);
+  expect(screen.queryByText("Check receipt on server")).toBeNull();
+  expect(screen.getByRole("button", { name: "Analyze receipt" })).toBeDisabled();
+  fireEvent.press(screen.getByRole("button", { name: "Restore receipt image" }));
+  expect(restore).toHaveBeenCalledTimes(1);
 });
 
 test.each([false, true])("receipt intake offers restoration for missing media (JPEG still present: %s)", async jpegPresent => {

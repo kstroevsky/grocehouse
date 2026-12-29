@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { StatusBar } from "expo-status-bar";
 import { Image, ScrollView, Text, TextInput, View } from "react-native";
 import type { ManualReceiptEvidence } from "../offline/outbox";
-import { isManualReceiptSource } from "../localDb/receiptSessionSource";
+import { MISSING_RECEIPT_SOURCE_URI, isManualReceiptSource } from "../localDb/receiptSessionSource";
 import type { ManualRecoveryCheck } from "../receipts/intake/receiptIntakeWorkflow";
 import { ManualPurchaseForm } from "../receipts/intake/manualPurchaseForm";
 import type { ReceiptSessionRow } from "../localDb";
@@ -188,7 +188,7 @@ export function ReceiptIntakeScreen(props: {
                 ) : null}
               </View>
             ) : null}
-            {props.session.status === "selected" && props.onCheckManualRecovery ? (
+            {props.session.status === "selected" && props.session.source_uri !== MISSING_RECEIPT_SOURCE_URI && props.onCheckManualRecovery ? (
               <Button label={props.sourceAvailable && !props.originalMissing ? "Enter failed receipt manually" : "Check receipt on server"}
                 secondary disabled={props.busy || !props.databaseReady} onPress={async () => {
                 const generation = localOcrGeneration.current;

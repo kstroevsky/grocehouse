@@ -1,4 +1,5 @@
 import { receiptOriginalDigest } from "@groceries/contracts";
+import { MISSING_RECEIPT_SOURCE_URI } from "../../localDb/receiptSessionSource";
 import { Alert } from "react-native";
 import { Directory, File, Paths } from "expo-file-system";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -300,6 +301,7 @@ export function matchesAcceptedReceiptSource(uri: string, source: ReceiptIntakeS
 }
 
 export function retainedReceiptSourceAvailable(uri: string): boolean {
+  if (uri === MISSING_RECEIPT_SOURCE_URI) return false;
   const directory = receiptSourceDirectory();
   if (!uri.startsWith(directory.uri)) return true;
   try {

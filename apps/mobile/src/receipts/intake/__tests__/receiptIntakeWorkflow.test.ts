@@ -245,6 +245,31 @@ test("a missing server draft reuses the saved upload without another JPEG conver
   assert.equal(h.runtime.currentSession()?.id, "session-new");
 });
 
+for (const missing of ["JPEG", "HEIC"] as const) {
+  test(`missing server review and missing ${missing} preserve the surviving file through replacement`, async () => {
+    const h = harness();
+    const jpeg = "file:///receipt-sources/receipt-pair.heic-" + "c".repeat(64) + ".jpg";
+    const original = jpeg + ".heic";
+    const old = { ...receiptSession("session-old", jpeg), status: "review" as const, server_draft_id: "lost" };
+    h.setCurrentSession(old);
+    h.runtime.receiptSourceAvailable = uri => uri === (missing === "JPEG" ? original : jpeg);
+    const workflow = createReceiptIntakeWorkflow(h.runtime);
+    await workflow.recoverMissingDraft(old);
+    assert.deepEqual(h.calls.normalizedReceiptSources, []);
+    assert.deepEqual(h.calls.retainedReceiptSources, []);
+    const next = h.runtime.currentSession()!;
+    assert.notEqual(next.source_uri, jpeg);
+    assert.notEqual(next.source_uri, original);
+    assert.equal(next.status, "selected");
+    await assert.rejects(workflow.analyzeReceipt(), /Restore/);
+    await assert.rejects(workflow.checkManualRecovery(), /Restore/);
+    assert.deepEqual(h.calls.enqueued, []);
+    await workflow.restoreReceiptSource({ uri: "picker://replacement", fileName: "replacement.jpg" });
+    assert.equal(h.runtime.currentSession()?.source_uri, "file://retained/receipt.jpg");
+    assert.deepEqual(h.calls.releasedReceiptSources, []);
+  });
+}
+
 test("recovery rolls back only the new copy if a replacement session cannot be saved", async () => {
   const h = harness();
   const old = h.runtime.currentSession()!;

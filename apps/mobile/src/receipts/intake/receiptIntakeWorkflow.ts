@@ -12,7 +12,7 @@ import type {
 } from "../../offline/outbox";
 import { canonicalPayloadJson } from "../../offline/outbox";
 import type { ReceiptSessionRow, reconcileReceiptDraftSession } from "../../localDb";
-import { isManualReceiptSource, manualReceiptOperationId, manualReceiptRecoveryOperationId } from "../../localDb/receiptSessionSource";
+import { MISSING_RECEIPT_SOURCE_URI, isManualReceiptSource, manualReceiptOperationId, manualReceiptRecoveryOperationId } from "../../localDb/receiptSessionSource";
 import { createNativeReceiptSubmission, matchesNativeIntake, verifiedPurchaseDay } from "./createNativeReceiptSubmission";
 
 // A marker is a prompt to check the original, never a currency assignment.
@@ -259,26 +259,29 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
       throw new Error("Resolve the queued manual receipt recovery before restarting this receipt.");
     }
 
-    if (runtime.receiptSourceAvailable(session.source_uri)) {
+    const paired = receiptOriginalDigest(session.source_uri);
+    if (runtime.receiptSourceAvailable(session.source_uri)
+      && (!paired || runtime.receiptSourceAvailable(session.source_uri + ".heic"))) {
       // This image has already passed through intake. Avoid a second lossy conversion.
       await startReceiptSession({ uri: session.source_uri, fileName: session.source_name }, "retained");
       runtime.setMessage("The server no longer has this receipt review. A new session is ready from the saved image. Analyze it again and re-enter any corrections.");
       return;
     }
 
-    // Older receipt sessions can point into an image-picker cache that has since been cleared.
-    // A selected session keeps the existing restore-image flow available without losing the old review.
+    // Reusing the old path would let replacement cleanup delete a surviving file.
     const previous = runtime.beginSessionTransition();
     let next: ReceiptSessionRow;
     try {
-      next = await runtime.createSession({ uri: session.source_uri, name: session.source_name });
+      next = await runtime.createSession({ uri: MISSING_RECEIPT_SOURCE_URI, name: session.source_name });
     } catch (reason) {
       runtime.restoreSessionTransition(previous);
       throw reason;
     }
     runtime.activateSession(next);
     await runtime.refreshLocal();
-    runtime.setMessage("The server review and local receipt image are unavailable. Restore the original image, then analyze it again. The older session record is preserved.");
+    runtime.setMessage(paired
+      ? "The server review is unavailable and the saved receipt pair is incomplete. Restore the original image to start again. The older session keeps its remaining files."
+      : "The server review and local receipt image are unavailable. Restore the original image, then analyze it again. The older session record is preserved.");
   }
 
   async function restoreReceiptSource(asset: ReceiptImageAsset): Promise<void> {
@@ -294,7 +297,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
       throw reason;
     }
     if (runtime.activeSessionId() === session.id) runtime.setActiveSession(next);
-    runtime.releaseReceiptSource(session.source_uri);
+    if (session.source_uri !== MISSING_RECEIPT_SOURCE_URI) runtime.releaseReceiptSource(session.source_uri);
     await runtime.refreshLocal();
     if (runtime.activeSessionId() === next.id) {
       runtime.setMessage(paired ? pairedNotice : converted ? `Receipt image restored. ${conversionNotice}` : "Receipt image restored");
@@ -430,6 +433,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     if (!session || isManualReceiptSource(session.source_uri) || session.status !== "selected" || session.server_draft_id) {
       throw new Error("Select a receipt image before recovering its failed analysis.");
     }
+    if (session.source_uri === MISSING_RECEIPT_SOURCE_URI) throw new Error("Restore the receipt image first.");
     if (await runtime.outboxOperation(manualReceiptRecoveryOperationId(session.id))) {
       throw new Error("This receipt already has a queued manual recovery. Retry it instead.");
     }
@@ -519,6 +523,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     const session = runtime.currentSession();
     if (!session || isManualReceiptSource(session.source_uri)) return;
     const sessionId = session.id;
+    if (session.source_uri === MISSING_RECEIPT_SOURCE_URI) throw new Error("Restore the receipt image first.");
     if (await runtime.outboxOperation(manualReceiptRecoveryOperationId(sessionId))) {
       await replayManualPurchase(session);
       return;
