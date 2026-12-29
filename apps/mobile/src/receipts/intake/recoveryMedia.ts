@@ -23,7 +23,7 @@ export function retainRecoveryPhotoSource(
 }
 
 export function materializeTransferredRecoveryPhotoSource(source: {
-  operationId: string;
+  fileId: string;
   sha256: string;
   originalName: string;
   sizeBytes: number;
@@ -33,7 +33,7 @@ export function materializeTransferredRecoveryPhotoSource(source: {
   directory.create({ idempotent: true, intermediates: true });
   const retained = new File(
     directory,
-    `transfer-${encodeURIComponent(source.operationId)}-${source.sha256}${safeExtension(source.originalName, "")}`,
+    `transfer-${encodeURIComponent(source.fileId)}-${source.sha256}${safeExtension(source.originalName, "")}`,
   );
   if (retainedFileMatchesDigest(retained, source.sha256, source.sizeBytes)) {
     return { uri: retained.uri, originalName: source.originalName, created: false };
@@ -56,14 +56,14 @@ export function materializeTransferredRecoveryPhotoSource(source: {
 }
 
 export function findTransferredRecoveryPhotoSource(source: {
-  operationId: string;
+  fileId: string;
   sha256: string;
   originalName: string;
   sizeBytes: number;
 }): { uri: string; originalName: string } | null {
   const retained = new File(
     recoveryMediaDirectory(),
-    `transfer-${encodeURIComponent(source.operationId)}-${source.sha256}${safeExtension(source.originalName, "")}`,
+    `transfer-${encodeURIComponent(source.fileId)}-${source.sha256}${safeExtension(source.originalName, "")}`,
   );
   return retainedFileMatchesDigest(retained, source.sha256, source.sizeBytes)
     ? { uri: retained.uri, originalName: source.originalName }

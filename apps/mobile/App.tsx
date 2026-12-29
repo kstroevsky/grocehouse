@@ -1293,6 +1293,7 @@ function HouseholdApp(props: {
     void actionFeedback.runBusy(async () => {
       if (!db) throw new Error("Local database is still starting");
       const result = await importHouseholdTransferArchive(
+        access,
         transferImportAttempt,
         async (attempt) => {
           transferImportAttemptRevisionRef.current += 1;

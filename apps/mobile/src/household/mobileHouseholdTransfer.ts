@@ -29,7 +29,8 @@ import {
   materializeTransferredRecoveryPhotoSource,
   releaseRecoveryPhotoSource,
 } from "../receipts/intake/recoveryMedia";
-import { base64ToBytes, bytesToBase64, createSha256Digest, sha256Hex } from "./transferBytes";
+import { base64ToBytes, bytesToBase64, createSha256Digest, sha256Hex, transferredMediaId } from "./transferBytes";
+import type { AccessContext } from "./accessContext";
 import type { HouseholdTransferImportAttemptRecord } from "../localDb/householdTransferAttempts";
 
 export interface HouseholdTransferExportResult {
@@ -439,16 +440,17 @@ async function createExportWithPendingMedia(
 
 const PENDING_MEDIA_BASE64_CHUNK_CHARS = 16 * 1024;
 
-function pendingMediaTemporaryFile(operationId: string, sha256: string): File {
+function pendingMediaTemporaryFile(fileId: string, sha256: string): File {
   const directory = new Directory(Paths.cache, "household-transfer-media");
   directory.create({ idempotent: true, intermediates: true });
-  const file = new File(directory, `transfer-${encodeURIComponent(operationId)}-${sha256}.tmp`);
+  const file = new File(directory, `transfer-${fileId}-${sha256}.tmp`);
   file.create({ overwrite: true });
   return file;
 }
 
 function extractPendingMediaToFile(
   archive: File,
+  fileId: string,
   descriptor: HouseholdTransferPendingMediaDescriptor,
 ): File {
   const range = descriptor.archiveRange;
@@ -464,7 +466,7 @@ function extractPendingMediaToFile(
     throw new Error(`Transferred pending media for ${descriptor.operationId} has an invalid archive range`);
   }
 
-  const temporary = pendingMediaTemporaryFile(descriptor.operationId, descriptor.sha256);
+  const temporary = pendingMediaTemporaryFile(fileId, descriptor.sha256);
   let sourceHandle: ReturnType<File["open"]> | null = null;
   let destinationHandle: ReturnType<File["open"]> | null = null;
   let complete = false;
@@ -531,6 +533,7 @@ function extractPendingMediaToFile(
 }
 
 function materializePendingMedia(
+  access: AccessContext,
   pendingState: HouseholdTransferPendingState,
   pendingMedia: HouseholdTransferPendingMediaDescriptor[],
   archive: File,
@@ -565,26 +568,27 @@ function materializePendingMedia(
       if (digest && (!original || original.sha256 !== digest || original.kind !== operation.kind)) {
         throw new Error("Transferred HEIC original missing or mismatched");
       }
-      const temporary = extractPendingMediaToFile(archive, object);
+      const fileId = transferredMediaId(access, operation.operationId);
+      const temporary = extractPendingMediaToFile(archive, fileId, object);
       let originalFile: File | undefined;
       let materialized: ReturnType<typeof materializeTransferredReceiptSource> |
         ReturnType<typeof materializeTransferredRecoveryPhotoSource>;
       try {
         if (original) {
-          originalFile = extractPendingMediaToFile(archive, original);
+          originalFile = extractPendingMediaToFile(archive, transferredMediaId(access, original.operationId), original);
           used.add(original.operationId);
         }
         materialized = operation.kind !== "receipt_recovery_photo_upload"
           ? materializeTransferredReceiptSource({
             ...(original && originalFile ? { original: { uri: originalFile.uri, sha256: original.sha256, sizeBytes: original.sizeBytes } } : {}),
-            operationId: operation.operationId,
+            fileId,
             sha256: object.sha256,
             originalName,
             sizeBytes: object.sizeBytes,
             sourceUri: temporary.uri,
           })
           : materializeTransferredRecoveryPhotoSource({
-            operationId: operation.operationId,
+            fileId,
             sha256: object.sha256,
             originalName,
             sizeBytes: object.sizeBytes,
@@ -740,6 +744,7 @@ async function newImportAttempt(
 }
 
 export async function importHouseholdTransferArchive(
+  access: AccessContext,
   previousAttempt: HouseholdTransferImportAttempt | null,
   onAttemptChange: (attempt: HouseholdTransferImportAttempt | null) => Promise<void>,
   restorePendingState?: (pendingState: HouseholdTransferPendingState) => Promise<void>,
@@ -772,7 +777,8 @@ export async function importHouseholdTransferArchive(
   const result = await finalizeHouseholdTransferImport(status.sessionId);
   if (result.pendingState) {
     if (!restorePendingState) throw new Error("Transfer archive contains pending work but no local restore target is available");
-    const materialized = materializePendingMedia(result.pendingState, result.pendingMedia ?? [], file);
+    if (result.pendingState.memberId !== access.memberId) throw new Error("Transferred pending work belongs to another member");
+    const materialized = materializePendingMedia(access, result.pendingState, result.pendingMedia ?? [], file);
     try {
       await restorePendingState(materialized.pendingState);
     } catch (error) {

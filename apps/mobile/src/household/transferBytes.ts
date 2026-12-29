@@ -1,4 +1,5 @@
 import { sha256 } from "@noble/hashes/sha2.js";
+import type { AccessContext } from "./accessContext";
 import { bytesToHex } from "@noble/hashes/utils.js";
 
 const BASE64_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -54,4 +55,11 @@ export function createSha256Digest() {
       return bytesToHex(digest.digest());
     },
   };
+}
+
+// The same operation and bytes can exist in several accounts on a shared phone.
+// Keep filenames bounded even for long IDs and preserve the original outbox ID.
+export function transferredMediaId(access: AccessContext, operationId: string): string {
+  const identity = JSON.stringify([access.householdId, access.memberId, operationId]);
+  return sha256Hex(new TextEncoder().encode(identity));
 }

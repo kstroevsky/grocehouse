@@ -2117,7 +2117,8 @@ test("App restores a persisted household transfer attempt and clears it after re
     sessionId: "transfer-resume",
   };
   jest.mocked(readHouseholdTransferImportAttempt).mockResolvedValue(attempt);
-  jest.mocked(importHouseholdTransferArchive).mockImplementation(async (previousAttempt, onAttemptChange) => {
+  jest.mocked(importHouseholdTransferArchive).mockImplementation(async (access, previousAttempt, onAttemptChange) => {
+    expect(access).toEqual({ householdId: "household:legacy", memberId: "member:legacy" });
     expect(previousAttempt).toEqual(attempt);
     await onAttemptChange(null);
     return { insertedRecords: 2, existingRecords: 1 };
@@ -2150,7 +2151,8 @@ test("App persists a new household transfer attempt before offering resume", asy
     sha256: "d".repeat(64),
     sessionId: "transfer-new",
   };
-  jest.mocked(importHouseholdTransferArchive).mockImplementation(async (previousAttempt, onAttemptChange) => {
+  jest.mocked(importHouseholdTransferArchive).mockImplementation(async (access, previousAttempt, onAttemptChange) => {
+    expect(access).toEqual({ householdId: "household:legacy", memberId: "member:legacy" });
     expect(previousAttempt).toBeNull();
     await onAttemptChange(attempt);
     return null;
@@ -2187,7 +2189,8 @@ test("App ignores a stale restored transfer attempt after a newer import attempt
     resolveRestoredAttempt = resolve;
   });
   jest.mocked(readHouseholdTransferImportAttempt).mockReturnValueOnce(restoredAttemptPromise);
-  jest.mocked(importHouseholdTransferArchive).mockImplementation(async (previousAttempt, onAttemptChange) => {
+  jest.mocked(importHouseholdTransferArchive).mockImplementation(async (access, previousAttempt, onAttemptChange) => {
+    expect(access).toEqual({ householdId: "household:legacy", memberId: "member:legacy" });
     if (!previousAttempt) await onAttemptChange(newerAttempt);
     return null;
   });
@@ -2209,7 +2212,7 @@ test("App ignores a stale restored transfer attempt after a newer import attempt
   fireEvent.press(screen.getByRole("button", { name: "Resume import" }));
 
   await waitFor(() => expect(importHouseholdTransferArchive).toHaveBeenCalledTimes(2));
-  expect(jest.mocked(importHouseholdTransferArchive).mock.calls[1]?.[0]).toEqual(newerAttempt);
+  expect(jest.mocked(importHouseholdTransferArchive).mock.calls[1]?.[1]).toEqual(newerAttempt);
 });
 
 test("a committed cook invalidates the old preview even when optional preview refresh fails", async () => {
