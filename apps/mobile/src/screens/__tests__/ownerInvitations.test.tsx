@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react-native";
-import { Share } from "react-native";
+import { AppState, Share } from "react-native";
 import { endHouseholdMembership, cancelHouseholdInvitation, fetchHouseholdMembers, inviteHouseholdMember } from "../../api";
 import { HouseholdTransferScreen } from "../householdTransferScreen";
 
@@ -16,12 +16,17 @@ const pending = { id: "guest", displayName: "Lee", expiresAt: "2030-01-02T00:00:
 const code = "invite_" + "a".repeat(43);
 
 function open(memberId: string) {
-  render(<HouseholdTransferScreen memberId={memberId} busy={false} message={null} error={null}
+  const view = render(<HouseholdTransferScreen memberId={memberId} busy={false} message={null} error={null}
     resumeImportAvailable={false} onExport={jest.fn()} onImport={jest.fn()} onBack={jest.fn()} />);
   fireEvent.press(screen.getByLabelText("Show members"));
+  return view;
 }
 
+const initialState = AppState.currentState;
+beforeEach(() => { AppState.currentState = "active"; });
+
 afterEach(() => {
+  AppState.currentState = initialState;
   jest.restoreAllMocks();
   jest.clearAllMocks();
 });
@@ -51,6 +56,56 @@ test("the owner creates and explicitly shares a code, then cancels the exact inv
   expect(await screen.findByText("Invitation cancelled.")).toBeTruthy();
   expect(cancelHouseholdInvitation).toHaveBeenCalledWith(pending.id);
   expect(screen.queryByText(code)).toBeNull();
+});
+
+test.each(["inactive", "resumed", "already visible"] as const)(
+  "invitation stays hidden after the app loses focus (%s)", async phase => {
+    jest.mocked(fetchHouseholdMembers).mockResolvedValueOnce([owner]);
+    let finish!: () => void;
+    const response = new Promise<typeof pending & { code: string }>(resolve => {
+      finish = () => resolve({ ...pending, code });
+    });
+    jest.mocked(inviteHouseholdMember).mockReturnValueOnce(response);
+    open(owner.memberId);
+    fireEvent.changeText(await screen.findByLabelText("New member name"), "Lee");
+    fireEvent.press(screen.getByLabelText("Create invitation"));
+    const change = jest.mocked(AppState.addEventListener).mock.calls.find(([event]) => event === "change")![1];
+    if (phase === "already visible") {
+      await act(async () => { finish(); });
+      expect(screen.getByText(code)).toBeTruthy();
+    }
+    act(() => {
+      AppState.currentState = phase === "inactive" ? "inactive" : "background";
+      change(AppState.currentState);
+    });
+    if (phase === "resumed") {
+      act(() => { AppState.currentState = "active"; change("active"); });
+    }
+    if (phase !== "already visible") await act(async () => { finish(); });
+    expect(screen.getByText("Invitation for Lee")).toBeTruthy();
+    expect(screen.queryByText(code)).toBeNull();
+    expect(screen.queryByLabelText("Share invitation")).toBeNull();
+    expect(screen.getByLabelText("Cancel invitation")).toBeEnabled();
+  },
+);
+
+test("returning to Household cannot reveal a code from the previous screen", async () => {
+  jest.mocked(fetchHouseholdMembers).mockResolvedValueOnce([owner])
+    .mockResolvedValueOnce([{ ...owner, pendingInvitation: pending }]);
+  let finish!: () => void;
+  jest.mocked(inviteHouseholdMember).mockImplementationOnce(() => new Promise(resolve => {
+    finish = () => resolve({ ...pending, code });
+  }));
+  const first = open(owner.memberId);
+  fireEvent.changeText(await screen.findByLabelText("New member name"), "Lee");
+  fireEvent.press(screen.getByLabelText("Create invitation"));
+  first.unmount();
+  open(owner.memberId);
+  expect(await screen.findByText("Invitation for Lee")).toBeTruthy();
+  await act(async () => { finish(); });
+  expect(screen.queryByText(code)).toBeNull();
+  expect(screen.queryByLabelText("Share invitation")).toBeNull();
+  expect(screen.getByLabelText("Cancel invitation")).toBeEnabled();
 });
 
 test("a lost response requires a refresh and exposes only pending details", async () => {

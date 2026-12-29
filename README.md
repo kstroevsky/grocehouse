@@ -103,7 +103,7 @@ pnpm --filter @groceries/api household:set-owner -- home-a member-alex
 ```
 
 1. The signed-in owner opens **Kitchen → Household → Show members**, enters a new member’s name and selects **Create invitation**.
-2. Select **Share invitation** and send the code privately. Only the initial response contains the code. If lost, refresh the roster, cancel the pending invitation and create another. One new-member invitation can be active at a time.
+2. Select **Share invitation** and send the code privately. Only the initial response contains the code. Switching apps hides it, even if the request finishes after you return. If you lose the code, refresh the roster, cancel the pending invitation and create another. One new-member invitation can be active at a time.
 3. On the other phone, paste the code in **Connect household**, review the names and choose **Join household**. The code expires after 24 hours. Acceptance creates a new member with a 30-day session and access to shared history and photos.
 
 Changing owners cancels the former owner’s outstanding invitation. Cancellation cannot remove someone who has already joined. Contact the operator for device recovery and session revocation.
