@@ -1912,6 +1912,46 @@ test("authenticated session bootstrap drains the old household lifecycle before 
   }
 });
 
+test("retrying a saved session after startup failure never resubmits an invitation", async () => {
+  const prior = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+  process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
+  const session = { token: "saved-claim", householdId: "home", memberId: "alex" };
+  jest.mocked(loadMobileSession).mockRejectedValueOnce(new Error("Offline")).mockResolvedValueOnce(session);
+  try {
+    render(<App />);
+    expect(await screen.findByText("Offline")).toBeTruthy();
+    expect(createMobileHouseholdLifecycle).not.toHaveBeenCalled();
+    fireEvent.press(screen.getByLabelText("Retry saved session"));
+    expect(await screen.findByText("Kitchen")).toBeTruthy();
+    expect(loadMobileSession).toHaveBeenCalledTimes(2);
+    expect(joinHousehold).not.toHaveBeenCalled();
+    expect(previewInvitation).not.toHaveBeenCalled();
+    expect(installMobileSession).not.toHaveBeenCalled();
+    expect(clearMobileSession).not.toHaveBeenCalled();
+  } finally {
+    if (prior === undefined) delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+    else process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = prior;
+  }
+});
+
+test("a rejected saved session ends retry without opening the household", async () => {
+  const prior = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+  process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
+  jest.mocked(loadMobileSession).mockRejectedValueOnce(new Error("Offline")).mockResolvedValueOnce(null);
+  try {
+    render(<App />);
+    fireEvent.press(await screen.findByLabelText("Retry saved session"));
+    await waitFor(() => expect(loadMobileSession).toHaveBeenCalledTimes(2));
+    expect(await screen.findByLabelText("Household session token")).toBeTruthy();
+    expect(screen.queryByLabelText("Retry saved session")).toBeNull();
+    expect(screen.queryByText("Offline")).toBeNull();
+    expect(createMobileHouseholdLifecycle).not.toHaveBeenCalled();
+  } finally {
+    if (prior === undefined) delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+    else process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = prior;
+  }
+});
+
 test("authenticated bootstrap mounts the household runtime after persisted session validation", async () => {
   const previousAuthenticatedSessions = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
   process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";

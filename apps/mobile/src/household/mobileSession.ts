@@ -16,6 +16,7 @@ function parseStoredSession(value: string): StoredSession | PendingClaim | null 
         ? { joining: true, token: session.token, apiBase: session.apiBase } : null;
     }
     if (
+      (session.apiBase !== undefined && typeof session.apiBase !== "string") ||
       typeof session.token !== "string" || !session.token.trim() ||
       typeof session.householdId !== "string" || !session.householdId.trim() ||
       typeof session.memberId !== "string" || !session.memberId.trim()
@@ -26,8 +27,8 @@ function parseStoredSession(value: string): StoredSession | PendingClaim | null 
       token: session.token,
       householdId: session.householdId,
       memberId: session.memberId,
-      ...(typeof session.expiresAt === "string" && typeof session.apiBase === "string"
-        ? { expiresAt: session.expiresAt, apiBase: session.apiBase } : {}),
+      ...(typeof session.apiBase === "string" ? { apiBase: session.apiBase } : {}),
+      ...(typeof session.expiresAt === "string" ? { expiresAt: session.expiresAt } : {}),
     };
   } catch {
     return null;
@@ -47,12 +48,12 @@ async function validateMobileSession(token: string): Promise<StoredSession> {
     || !("memberId" in access) || typeof access.memberId !== "string" || !access.memberId.trim()) {
     throw new Error("Invalid household session response.");
   }
-  const identity = { token, householdId: access.householdId, memberId: access.memberId };
+  const identity = { token, householdId: access.householdId, memberId: access.memberId, apiBase: API_BASE };
   if (!("expiresAt" in access)) return identity;
   if (typeof access.expiresAt !== "string" || !validExpiry(access.expiresAt)) {
     throw new Error("Invalid household session expiry.");
   }
-  return { ...identity, expiresAt: access.expiresAt, apiBase: API_BASE };
+  return { ...identity, expiresAt: access.expiresAt };
 }
 
 function validExpiry(value: string): boolean {

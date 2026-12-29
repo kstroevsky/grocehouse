@@ -176,8 +176,10 @@ export default function App() {
   const [sessionBusy, setSessionBusy] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
 
+  const [restoreFailed, setRestoreFailed] = useState(false);
+  const restoring = requireAuthenticatedSessions && identity === undefined;
   useEffect(() => {
-    if (!requireAuthenticatedSessions) return;
+    if (!restoring) return;
     let active = true;
     void loadMobileSession(Platform.OS === "android" && process.env.EXPO_PUBLIC_GROCERIES_OFFLINE_SESSION === "1")
       .then((session) => {
@@ -193,13 +195,14 @@ export default function App() {
       .catch((reason: unknown) => {
         if (!active) return;
         clearMobileRequestIdentity();
+        setRestoreFailed(true);
         setSessionError(sessionErrorMessage(reason));
         setIdentity(null);
       });
     return () => {
       active = false;
     };
-  }, [requireAuthenticatedSessions]);
+  }, [restoring]);
 
   useEffect(() => () => clearMobileRequestIdentity(), []);
 
@@ -228,6 +231,7 @@ export default function App() {
       }
       const session = invitation ? await joinHousehold(invitation) : await installMobileSession(token);
       setInvitation(null);
+      setRestoreFailed(false);
       const nextIdentity = sessionMobileRequestIdentity(session);
       activateMobileRequestIdentity(nextIdentity);
       setIdentity(nextIdentity);
@@ -244,6 +248,11 @@ export default function App() {
       busy={sessionBusy}
       error={sessionError}
       invitation={invitation ? { householdName: invitation.householdName, memberName: invitation.memberName } : null}
+      onRetrySaved={restoreFailed ? () => {
+        setRestoreFailed(false);
+        setSessionError(null);
+        setIdentity(undefined);
+      } : undefined}
       onCancel={() => void cancelJoin()}
       onConnect={(token) => void connectSession(token)}
     />;

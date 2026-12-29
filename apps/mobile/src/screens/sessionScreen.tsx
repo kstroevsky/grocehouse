@@ -8,6 +8,7 @@ interface SessionScreenProps {
   busy: boolean;
   error: string | null;
   invitation: { householdName: string; memberName: string } | null;
+  onRetrySaved?(): void;
   onCancel(): void;
   onConnect(token: string): void;
 }
@@ -35,6 +36,9 @@ export function SessionScreen(props: SessionScreenProps) {
           </>
         ) : (
           <>
+            {props.onRetrySaved ? (
+              <Button label="Retry saved session" onPress={props.onRetrySaved} disabled={props.busy} />
+            ) : null}
             <Text style={styles.note}>Paste an invitation code from your household owner or a session token from the operator.</Text>
             <TextInput
               accessibilityLabel="Household session token"
