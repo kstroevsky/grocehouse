@@ -52,6 +52,7 @@ export async function revokeHouseholdSession(db: DatabaseSession, token: string)
 export async function resolveHouseholdSession(
   db: DatabaseSession,
   token: string,
+  lockForWrite = false,
 ): Promise<(AccessContext & { expiresAt?: string }) | undefined> {
   const result = await db.query<{
     household_id: string;
@@ -66,7 +67,7 @@ export async function resolveHouseholdSession(
       WHERE session.token_hash=$1
         AND session.revoked_at IS NULL
         AND (session.expires_at IS NULL OR session.expires_at > now())
-      LIMIT 1`,
+      LIMIT 1 ${lockForWrite ? "FOR SHARE OF session" : ""}`,
     [householdSessionTokenHash(token)],
   );
   const row = result.rows[0];

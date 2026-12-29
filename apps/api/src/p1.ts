@@ -181,18 +181,16 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     requireAccessibleProduct,
     isProvisionalProductId,
   });
+  const accessOptions = {
+    allowLegacyAccess: dependencies.allowLegacyAccess ?? true,
+    requireAuthenticatedSession: dependencies.requireAuthenticatedSession ?? false,
+  };
   const accessByRequest = new WeakMap<FastifyRequest, AccessContext>();
   app.addHook("preHandler", async (request) => {
     if (request.method === "POST" && request.url === "/session/invitation") return;
     if (request.url === "/session/join" && (request.method === "POST" || request.method === "DELETE")) return;
     if (request.url === "/health" || request.url === "/ready") return;
-    accessByRequest.set(
-      request,
-      await requireRequestAccess(db, request, {
-        allowLegacyAccess: dependencies.allowLegacyAccess ?? true,
-        requireAuthenticatedSession: dependencies.requireAuthenticatedSession ?? false,
-      }),
-    );
+    accessByRequest.set(request, await requireRequestAccess(db, request, accessOptions));
   });
   const accessFor = (request: FastifyRequest): AccessContext => {
     const access = accessByRequest.get(request);
@@ -205,7 +203,10 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     apiError,
     createManualDraft: (access, body) => createManualReceiptDraft(db, access, body),
     readIntake: (householdId, intakeId) => readReceiptIntakeStatus(db, householdId, intakeId),
-    recoverFailedIntake: (access, intakeId, body) => recoverFailedReceiptIntake(db, receiptMediaStore, access, intakeId, body),
+    recoverFailedIntake: (request, intakeId, body) => recoverFailedReceiptIntake(
+      db, receiptMediaStore, accessFor(request), intakeId, body,
+      tx => requireRequestAccess(tx, request, { ...accessOptions, lockForWrite: true }),
+    ),
   });
 
   const fixtureReceipts = dependencies.fixtureReceipts;
