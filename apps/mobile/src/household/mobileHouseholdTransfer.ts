@@ -30,6 +30,7 @@ import {
   releaseRecoveryPhotoSource,
 } from "../receipts/intake/recoveryMedia";
 import { base64ToBytes, bytesToBase64, createSha256Digest, sha256Hex, transferredMediaId } from "./transferBytes";
+import { activeMobileRequestIdentity, mobileRequestAccess, type MobileRequestIdentity } from "./requestIdentity";
 import type { AccessContext } from "./accessContext";
 import type { HouseholdTransferImportAttemptRecord } from "../localDb/householdTransferAttempts";
 
@@ -374,7 +375,16 @@ async function stageExportWithPendingMedia(
   }
 }
 
+// Each API call uses the currently active credentials. Never continue a transfer
+// across sign-out or reauthentication, even when the member IDs are identical.
+function requireTransferSession(identity: MobileRequestIdentity): void {
+  if (activeMobileRequestIdentity() !== identity) {
+    throw new Error("Household session changed. Reopen Household to resume the transfer.");
+  }
+}
+
 async function exportInputStatusForAttempt(
+  identity: MobileRequestIdentity,
   attempt: HouseholdTransferImportAttemptRecord,
   recovery?: HouseholdTransferExportRecovery,
 ): Promise<HouseholdTransferImportStatus> {
@@ -388,13 +398,16 @@ async function exportInputStatusForAttempt(
       if (!(error instanceof ApiRequestError) || error.status !== 404) throw error;
     }
   }
+  requireTransferSession(identity);
   const status = await createHouseholdTransferExportInput({ sizeBytes: attempt.sizeBytes, sha256: attempt.sha256 });
   validateImportStatus(status, attempt);
+  requireTransferSession(identity);
   await recovery?.onAttemptChange({ ...attempt, sessionId: status.sessionId });
   return status;
 }
 
 async function createExportWithPendingMedia(
+  identity: MobileRequestIdentity,
   pendingOperations: HouseholdTransferPendingOperation[],
   recovery?: HouseholdTransferExportRecovery,
 ) {
@@ -409,6 +422,7 @@ async function createExportWithPendingMedia(
     }
   } else {
     try {
+      requireTransferSession(identity);
       await recovery?.onAttemptChange(attempt);
     } catch (error) {
       releaseExportInput(attempt.fileUri);
@@ -416,19 +430,23 @@ async function createExportWithPendingMedia(
     }
   }
   try {
-    const status = await exportInputStatusForAttempt(attempt, recovery);
+    requireTransferSession(identity);
+    const status = await exportInputStatusForAttempt(identity, attempt, recovery);
     for (const index of status.missingChunkIndexes) {
       const bytes = readExactChunk(file, index, status.chunkSizeBytes, attempt.sizeBytes);
+      requireTransferSession(identity);
       const uploaded = await uploadHouseholdTransferExportInputChunk(status.sessionId, index, bytesToBase64(bytes));
       if (uploaded.index !== index || uploaded.sizeBytes !== bytes.length || uploaded.sha256 !== sha256Hex(bytes)) {
         throw new Error(`Pending export input chunk ${index} failed integrity validation`);
       }
     }
+    requireTransferSession(identity);
     return { transfer: await finalizeHouseholdTransferExportInput(status.sessionId), fileUri: attempt.fileUri };
   } catch (error) {
     // A definite size rejection needs a fresh snapshot after pending work changes.
     // Keep the durable queue, originals and any interrupted or ambiguous attempt.
     if (recovery && error instanceof ApiRequestError && error.status === 413) {
+      requireTransferSession(identity);
       await recovery.onAttemptChange(null);
       releaseExportInput(attempt.fileUri);
     }
@@ -625,10 +643,12 @@ function materializePendingMedia(
 }
 
 export async function exportHouseholdTransferArchive(
+  identity: MobileRequestIdentity,
   pendingOperations: HouseholdTransferPendingOperation[] = [],
   recovery?: HouseholdTransferExportRecovery,
 ): Promise<HouseholdTransferExportResult | null> {
   const nativeFileWriter = NativeModules.HouseholdTransferFileWriter as HouseholdTransferFileWriterModule | undefined;
+  requireTransferSession(identity);
   let directoryUri: string;
   try {
     directoryUri = (await Directory.pickDirectoryAsync(process.env.EXPO_PUBLIC_HOUSEHOLD_TRANSFER_EXPORT_INITIAL_URI)).uri;
@@ -636,11 +656,13 @@ export async function exportHouseholdTransferArchive(
     if (pickerWasCancelled(error)) return null;
     throw error;
   }
+  requireTransferSession(identity);
   const directory = new Directory(directoryUri);
   const staged = recovery?.previousAttempt || pendingOperations.some((operation) => pendingMediaKind(operation.kind))
-    ? await createExportWithPendingMedia(pendingOperations, recovery)
+    ? await createExportWithPendingMedia(identity, pendingOperations, recovery)
     : null;
   const transfer = staged?.transfer ?? await createHouseholdTransferExport({ pendingOperations, pendingMedia: [] });
+  requireTransferSession(identity);
   validateExportSession(transfer);
   const fileName = transferFileName();
   const file = directory.createFile(fileName, "application/json");
@@ -655,7 +677,9 @@ export async function exportHouseholdTransferArchive(
   const digest = createSha256Digest();
   try {
     for (let index = 0; index < transfer.chunkCount; index += 1) {
+      requireTransferSession(identity);
       const chunk = await fetchHouseholdTransferExportChunk(transfer.sessionId, index);
+      requireTransferSession(identity);
       const bytes = base64ToBytes(chunk.bytesBase64);
       const expectedSize = expectedChunkSize(
         transfer.sizeBytes,
@@ -669,6 +693,7 @@ export async function exportHouseholdTransferArchive(
       if (sha256Hex(bytes) !== chunk.sha256) throw new Error(`Transfer export chunk ${index} failed integrity validation`);
       if (contentUriWriter) {
         await contentUriWriter.writeChunk(file.uri, chunk.bytesBase64, index > 0);
+        requireTransferSession(identity);
       } else {
         handle?.writeBytes(bytes);
       }
@@ -692,6 +717,7 @@ export async function exportHouseholdTransferArchive(
 }
 
 async function importStatusForAttempt(
+  identity: MobileRequestIdentity,
   attempt: HouseholdTransferImportAttempt,
   onAttemptChange: (attempt: HouseholdTransferImportAttempt) => Promise<void>,
 ): Promise<HouseholdTransferImportStatus> {
@@ -699,21 +725,25 @@ async function importStatusForAttempt(
     try {
       const status = await fetchHouseholdTransferImport(attempt.sessionId);
       validateImportStatus(status, attempt);
+      if (status.sessionId !== attempt.sessionId) throw new Error("Transfer import session identity changed");
       return status;
     } catch (error) {
       if (!(error instanceof ApiRequestError) || error.status !== 404) throw error;
     }
   }
+  requireTransferSession(identity);
   const status = await createHouseholdTransferImport({
     sizeBytes: attempt.sizeBytes,
     sha256: attempt.sha256,
   });
   validateImportStatus(status, attempt);
+  requireTransferSession(identity);
   await onAttemptChange({ ...attempt, sessionId: status.sessionId });
   return status;
 }
 
 async function newImportAttempt(
+  identity: MobileRequestIdentity,
   onAttemptChange: (attempt: HouseholdTransferImportAttempt) => Promise<void>,
 ): Promise<HouseholdTransferImportAttempt | null> {
   let picked;
@@ -723,6 +753,7 @@ async function newImportAttempt(
     if (pickerWasCancelled(error)) return null;
     throw error;
   }
+  requireTransferSession(identity);
   const file = Array.isArray(picked) ? picked[0] : picked;
   if (!file) return null;
   if (!Number.isSafeInteger(file.size) || file.size <= 0) throw new Error("Transfer archive is empty or unreadable");
@@ -735,6 +766,7 @@ async function newImportAttempt(
       sha256: digest,
       sessionId: null,
     };
+    requireTransferSession(identity);
     await onAttemptChange(attempt);
     return attempt;
   } catch (error) {
@@ -744,13 +776,15 @@ async function newImportAttempt(
 }
 
 export async function importHouseholdTransferArchive(
-  access: AccessContext,
+  identity: MobileRequestIdentity,
   previousAttempt: HouseholdTransferImportAttempt | null,
   onAttemptChange: (attempt: HouseholdTransferImportAttempt | null) => Promise<void>,
   restorePendingState?: (pendingState: HouseholdTransferPendingState) => Promise<void>,
 ): Promise<HouseholdTransferImportOutcome | null> {
+  requireTransferSession(identity);
+  const access = mobileRequestAccess(identity);
   const resuming = previousAttempt !== null;
-  const attempt = previousAttempt ?? await newImportAttempt(onAttemptChange);
+  const attempt = previousAttempt ?? await newImportAttempt(identity, onAttemptChange);
   if (!attempt) return null;
 
   const file = new File(attempt.fileUri);
@@ -764,17 +798,21 @@ export async function importHouseholdTransferArchive(
     releaseImportArchive(attempt.fileUri);
     throw new Error("The retained transfer archive failed integrity validation");
   }
-  const status = await importStatusForAttempt(attempt, onAttemptChange);
+  requireTransferSession(identity);
+  const status = await importStatusForAttempt(identity, attempt, onAttemptChange);
 
   for (const index of status.missingChunkIndexes) {
     const bytes = readExactChunk(file, index, status.chunkSizeBytes, status.sizeBytes);
+    requireTransferSession(identity);
     const uploaded = await uploadHouseholdTransferImportChunk(status.sessionId, index, bytesToBase64(bytes));
     if (uploaded.index !== index || uploaded.sizeBytes !== bytes.length || uploaded.sha256 !== sha256Hex(bytes)) {
       throw new Error(`Transfer import chunk ${index} failed integrity validation`);
     }
   }
 
+  requireTransferSession(identity);
   const result = await finalizeHouseholdTransferImport(status.sessionId);
+  requireTransferSession(identity);
   if (result.pendingState) {
     if (!restorePendingState) throw new Error("Transfer archive contains pending work but no local restore target is available");
     if (result.pendingState.memberId !== access.memberId) throw new Error("Transferred pending work belongs to another member");
@@ -788,6 +826,7 @@ export async function importHouseholdTransferArchive(
   } else if ((result.pendingMedia?.length ?? 0) > 0) {
     throw new Error("Transfer archive contains pending media without pending work");
   }
+  requireTransferSession(identity);
   await onAttemptChange(null);
   releaseImportArchive(attempt.fileUri);
   return {

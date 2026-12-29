@@ -86,6 +86,7 @@ import {
 } from "./src/household/mobileSession";
 import {
   activateMobileRequestIdentity,
+  activeMobileRequestIdentity,
   authenticatedMobileSessionsRequired,
   clearMobileRequestIdentity,
   legacyMobileRequestIdentity,
@@ -1280,11 +1281,11 @@ function HouseholdApp(props: {
       if (!db) throw new Error("Local database is still starting");
       const previousAttempt = await readHouseholdTransferExportAttempt(db, access);
       const pendingOperations = previousAttempt ? [] : await snapshotHouseholdTransferPendingOutbox(db, access);
-      const result = await exportHouseholdTransferArchive(pendingOperations, {
+      const result = await exportHouseholdTransferArchive(props.identity, pendingOperations, {
         previousAttempt,
         onAttemptChange: (attempt) => saveHouseholdTransferExportAttempt(db, access, attempt),
       });
-      if (!result) return;
+      if (!result || sessionTransitioningRef.current || activeMobileRequestIdentity() !== props.identity) return;
       actionFeedback.setMessage(`Saved ${result.fileName} · ${result.sizeBytes} bytes.\nSHA-256 ${result.sha256}`);
     });
   }
@@ -1293,7 +1294,7 @@ function HouseholdApp(props: {
     void actionFeedback.runBusy(async () => {
       if (!db) throw new Error("Local database is still starting");
       const result = await importHouseholdTransferArchive(
-        access,
+        props.identity,
         transferImportAttempt,
         async (attempt) => {
           transferImportAttemptRevisionRef.current += 1;
@@ -1305,7 +1306,7 @@ function HouseholdApp(props: {
           await restoreHouseholdTransferPendingOutbox(db, access, pendingState);
         },
       );
-      if (!result) return;
+      if (!result || sessionTransitioningRef.current || activeMobileRequestIdentity() !== props.identity) return;
       const warning = result.legacyStocktakeEvidenceMissing
         ? " This older backup omits reviewed finds and photo groupings. Recheck the stocktake before applying it."
         : "";
@@ -1316,6 +1317,7 @@ function HouseholdApp(props: {
       }
       try {
         await household.refreshLocal();
+        if (sessionTransitioningRef.current || activeMobileRequestIdentity() !== props.identity) return;
         await household.refreshRemote();
         actionFeedback.setMessage(success);
       } catch {

@@ -194,6 +194,8 @@ After restoring media, staged import finalization locks the destination househol
 
 ### Local transfer ownership
 
+The phone binds a running transfer to the session that started it. Signing out or signing in again stops subsequent requests, including attempts to replace expired staging sessions. The app rejects late download chunks and import results, removes partial export output and retains saved attempts for a retry by the original account. A resumed import must return the saved staging ID as well as the expected archive digest and size. An already dispatched server operation can still finish.
+
 SQLite version 9 uses a JSON tuple of the record kind, household ID and member ID whenever either identifier contains a colon. Other identities keep their existing keys. This isolates import and export attempts, active receipt pointers and both sync revisions. The server archive format is unchanged.
 
 The migration moves a colon-delimited active receipt pointer only when its key and session ID match exactly one receipt row. Older ambiguous transfer records lack separate identity fields. They remain untouched and cannot be resumed by guessing the owner. Affected accounts refresh their sync revisions on the next sync. The migration leaves queued commands, receipt rows and local files intact.

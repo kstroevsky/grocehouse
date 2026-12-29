@@ -21,15 +21,18 @@ import {
   type HouseholdTransferPendingMediaDescriptor,
   type HouseholdTransferPendingState,
 } from "../../api";
+import { activateMobileRequestIdentity, clearMobileRequestIdentity } from "../requestIdentity";
 import { createSha256Digest } from "../transferBytes";
 import {
-  exportHouseholdTransferArchive,
+  exportHouseholdTransferArchive as exportForAccount,
   importHouseholdTransferArchive as importForAccount,
   type HouseholdTransferImportAttempt,
 } from "../mobileHouseholdTransfer";
 
 const account = { householdId: "home:a", memberId: "member-transfer" };
-const importHouseholdTransferArchive = importForAccount.bind(null, account);
+const identity = { kind: "legacy" as const, access: account };
+const importHouseholdTransferArchive = importForAccount.bind(null, identity);
+const exportHouseholdTransferArchive = exportForAccount.bind(null, identity);
 
 function expectedFileId(operationId: string) {
   return createHash("sha256").update(JSON.stringify([account.householdId, account.memberId, operationId])).digest("hex");
@@ -395,6 +398,7 @@ function installPendingMediaArchive<T extends HouseholdTransferImportAttempt>(
 }
 
 beforeEach(() => {
+  activateMobileRequestIdentity(identity);
   fileSystem.__files.clear();
   fileSystem.__deletedUris.length = 0;
   fileSystem.__stats.maxWriteLength = 0;
@@ -415,6 +419,57 @@ beforeEach(() => {
       fileSystem.__files.set(destinationUri, bytes.slice());
     }),
   };
+});
+
+afterEach(() => clearMobileRequestIdentity());
+
+test("a session switch in the directory picker stops export before submitting pending work", async () => {
+  pickDirectory.mockImplementationOnce(async () => {
+    activateMobileRequestIdentity({ ...identity });
+    return new ExpoFileSystem.Directory("file:///exports");
+  });
+  await expect(exportHouseholdTransferArchive(transferPendingState().operations)).rejects.toThrow(/session changed/);
+  expect(createExport).not.toHaveBeenCalled();
+});
+
+test("logout while downloading a chunk removes the incomplete output", async () => {
+  pickDirectory.mockResolvedValueOnce(new ExpoFileSystem.Directory("file:///exports"));
+  createExport.mockResolvedValueOnce({ ...importStatus("export-one"), direction: "export" });
+  fetchExportChunk.mockImplementationOnce(async () => {
+    clearMobileRequestIdentity();
+    return { index: 0, sizeBytes: 3, sha256: digest, bytesBase64: "AQID" };
+  });
+  await expect(exportHouseholdTransferArchive()).rejects.toThrow(/session changed/);
+  expect(fileSystem.__files.size).toBe(0);
+});
+
+test.each(["expired", "upload", "finalize"])("import stops at %s on account change and keeps the archive", async stage => {
+  const attempt = retainedAttempt();
+  fileSystem.__files.set(attempt.fileUri, Uint8Array.from([1, 2, 3]));
+  const change = jest.fn(async () => {});
+  const restore = jest.fn(async () => {});
+  const switchSession = () => activateMobileRequestIdentity({ kind: "legacy", access: { ...account, householdId: "other" } });
+  fetchImport.mockImplementationOnce(async () => {
+    if (stage === "expired") {
+      switchSession();
+      throw new ApiRequestError("Expired", 404);
+    }
+    return importStatus(attempt.sessionId, stage === "upload" ? [0] : []);
+  });
+  if (stage === "upload") uploadImportChunk.mockImplementationOnce(async () => {
+    switchSession();
+    return { index: 0, sizeBytes: 3, sha256: digest };
+  });
+  if (stage === "finalize") finalizeImport.mockImplementationOnce(async () => {
+    switchSession();
+    return { insertedRecords: 1, existingRecords: 0, pendingState: transferPendingState() };
+  });
+  await expect(importHouseholdTransferArchive(attempt, change, restore)).rejects.toThrow(/session changed/);
+  expect(createImport).not.toHaveBeenCalled();
+  if (stage !== "finalize") expect(finalizeImport).not.toHaveBeenCalled();
+  expect(change).not.toHaveBeenCalled();
+  expect(restore).not.toHaveBeenCalled();
+  expect(fileSystem.__files.has(attempt.fileUri)).toBe(true);
 });
 
 test.each([
@@ -724,6 +779,22 @@ test("export input persistence failure prevents server session creation and clea
   expect([...fileSystem.__files.keys()]).toEqual([uri]);
 });
 
+test("a new login cannot recreate another session's expired export input", async () => {
+  const attempt = { ...retainedAttempt("expired-export"), fileUri: "file:///documents/household-transfer-exports/old.json" };
+  fileSystem.__files.set(attempt.fileUri, Uint8Array.from([1, 2, 3]));
+  pickDirectory.mockResolvedValueOnce(new ExpoFileSystem.Directory("file:///exports"));
+  fetchExportInput.mockImplementationOnce(async () => {
+    activateMobileRequestIdentity({ ...identity });
+    throw new ApiRequestError("Expired", 404);
+  });
+  const onAttemptChange = jest.fn(async () => {});
+  await expect(exportHouseholdTransferArchive([], { previousAttempt: attempt, onAttemptChange }))
+    .rejects.toThrow(/session changed/);
+  expect(createExportInput).not.toHaveBeenCalled();
+  expect(onAttemptChange).not.toHaveBeenCalled();
+  expect(fileSystem.__files.has(attempt.fileUri)).toBe(true);
+});
+
 test("missing retained export input clears its attempt before contacting the server", async () => {
   const attempt = { ...retainedAttempt("missing-export"), fileUri: "file:///documents/household-transfer-exports/retained.json" };
   pickDirectory.mockResolvedValueOnce(new ExpoFileSystem.Directory("file:///exports"));
@@ -1006,6 +1077,18 @@ test("expired staging session persists its replacement session before finalizing
   expect(fileSystem.__files.has(attempt.fileUri)).toBe(false);
 });
 
+test("a resumed import cannot upload to a substituted staging session with the same digest", async () => {
+  const attempt = retainedAttempt();
+  fileSystem.__files.set(attempt.fileUri, Uint8Array.from([1, 2, 3]));
+  fetchImport.mockResolvedValueOnce(importStatus("unrelated", [0]));
+  const changed = jest.fn(async () => {});
+  await expect(importHouseholdTransferArchive(attempt, changed)).rejects.toThrow(/session identity changed/);
+  expect(uploadImportChunk).not.toHaveBeenCalled();
+  expect(finalizeImport).not.toHaveBeenCalled();
+  expect(changed).not.toHaveBeenCalled();
+  expect(fileSystem.__files.has(attempt.fileUri)).toBe(true);
+});
+
 test("successful resumed import uploads missing chunks, clears persistence, and removes the retained archive", async () => {
   const attempt = retainedAttempt();
   fileSystem.__files.set(attempt.fileUri, Uint8Array.from([1, 2, 3]));
@@ -1093,7 +1176,9 @@ test("identical pending images imported by separate accounts have independent li
     fetchImport.mockResolvedValueOnce(importStatus(attempt.sessionId, [], attempt.sizeBytes));
     finalizeImport.mockResolvedValueOnce({ insertedRecords: 0, existingRecords: 0, pendingState, pendingMedia });
     const files: string[] = [];
-    await importForAccount(access, attempt, async () => {}, async state => {
+    const current = { kind: "legacy" as const, access };
+    activateMobileRequestIdentity(current);
+    await importForAccount(current, attempt, async () => {}, async state => {
       for (const op of state.operations) files.push(JSON.parse(op.payloadJson).uri);
     });
     return files;
