@@ -1585,6 +1585,12 @@ test("failed native receipt recovery replaces its durable evidence atomically", 
     });
     const recoveryId = recovery!.operation_id;
     await dispatchOutboxOperation(recovery!, createMobileReplayTransport({
+      fetchReceiptIntakeStatus: async () => ({
+        intakeId: session.id, state: "failed",
+        nativeFingerprint: createHash("sha256").update(JSON.stringify(nativeSubmission)).digest("hex"),
+        source: { originalName: session.source_name, sha256: nativeSubmission.imageSha256,
+          contentType: nativeSubmission.imageContentType, sizeBytes: nativeSubmission.imageSizeBytes },
+      }),
       fetchDraft: async id => ({ id } as ReviewDraft),
       recoverFailedReceiptIntake: async (id, body) => {
         assert.equal(id, session.id);

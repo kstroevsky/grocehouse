@@ -311,7 +311,7 @@ export interface ReplayTransport {
     args: ReceiptDraftCreatePayload & { operationId: string; eventAt: string; attempts: number },
   ): Promise<unknown>;
   createManualReceiptDraft(args: CreateManualReceiptDraftRequest): Promise<unknown>;
-  recoverFailedReceiptIntake(intakeId: string, args: CreateManualReceiptDraftRequest): Promise<unknown>;
+  recoverFailedReceiptIntake(command: ManualReceiptRecoveryPayload, operationId: string): Promise<unknown>;
   resolveDuplicateReview(args: ReceiptDuplicateReviewPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   verifyReceiptPrices(args: ReceiptPriceCheckCommand & { operationId: string; eventAt: string }): Promise<unknown>;
   updateDraftLineAmount(args: ReceiptLineAmountPayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -521,7 +521,7 @@ export async function dispatchOutboxOperation(
   }
   if (row.kind === "receipt_manual_intake_recover") {
     const command = manualReceiptRecoveryPayload(payload, row.operation_id);
-    const result = await transport.recoverFailedReceiptIntake(command.sessionId, { ...command.evidence, operationId: row.operation_id });
+    const result = await transport.recoverFailedReceiptIntake(command, row.operation_id);
     return { kind: "receipt_manual_intake_recover", result, payload: command };
   }
   if (row.kind === "receipt_draft_create" || row.kind === "receipt_native_create") {
