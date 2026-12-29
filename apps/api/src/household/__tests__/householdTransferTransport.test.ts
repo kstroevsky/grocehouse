@@ -1,6 +1,6 @@
 import { exportHouseholdTransferBackup } from "../householdTransferBackup.js";
 import { prepareHouseholdRestore } from "../prepareRestore.js";
-import { issueHouseholdSession } from "../sessionAccess.js";
+import { issueHouseholdSession, revokeHouseholdSession } from "../sessionAccess.js";
 import { issueInvitation } from "../invitations.js";
 import { registerHouseholdMember, setHouseholdOwner } from "../memberAdmin.js";
 import { loadOpenStocktake } from "../../inventory/stocktakeRead.js";
@@ -1676,12 +1676,27 @@ test("fresh authenticated installation restores the exporting identity without c
   const finalize = () => target.app.inject({
     method: "POST", url: `/household/transfer/imports/${staged.sessionId}/finalize`, headers: auth,
   });
+  // Simulate sign-out after the request passes authentication but before its database write.
+  const persist = destination.persistStream!;
+  destination.persistStream = async (...args) => {
+    const stored = await persist(...args);
+    await revokeHouseholdSession(target.db, fresh.token);
+    return stored;
+  };
+  const denied = await finalize();
+  assert.equal(denied.statusCode, 401, denied.body);
+  assert.equal(denied.json().result, undefined);
+  assert.equal(await count("receipt_sources"), 0);
+  assert.equal(await count("household_memberships"), 2);
+
+  destination.persistStream = persist;
+  auth.authorization = "Bearer " + (await issueHouseholdSession(target.db, access, expires)).token;
   const imported = await finalize();
   assert.equal(imported.statusCode, 200, imported.body);
   assert.equal((await finalize()).json().result.insertedRecords, 0);
   assert.equal(await count("household_owners"), 0);
   assert.equal(await count("household_invitations"), 0);
-  assert.equal(await count("household_sessions"), 1);
+  assert.equal(await count("household_sessions"), 2); // Only the two locally issued sessions.
   assert.equal(await count("household_memberships"), 3);
   assert.deepEqual(await destination.read(persisted.storageKey, digest), bytes);
 });

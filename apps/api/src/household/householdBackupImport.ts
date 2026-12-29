@@ -584,7 +584,7 @@ export async function importHouseholdTransferBackup(
   db: Database,
   mediaStore: ReceiptMediaStore,
   backup: HouseholdTransferBackup,
-  archive?: HouseholdTransferImportReader,
+  staged?: { archive: HouseholdTransferImportReader; recheckAccess(tx: DatabaseSession): Promise<void> },
 ): Promise<HouseholdTransferImportResult> {
   const review = backup.formatVersion >= 6
     ? validateStocktakeReview(backup.householdId, backup.tables, backup.recordCounts)
@@ -599,10 +599,10 @@ export async function importHouseholdTransferBackup(
   for (const object of backup.media.objects) {
     let persisted;
     if (object.bytesBase64 instanceof StagedRetainedMediaPayload) {
-      if (!archive) {
+      if (!staged) {
         throw new HouseholdBackupSchemaError("Staged transfer media requires its source archive reader");
       }
-      const chunks = streamStagedRetainedMedia(archive, object.bytesBase64);
+      const chunks = streamStagedRetainedMedia(staged.archive, object.bytesBase64);
       persisted = mediaStore.persistStream
         ? await mediaStore.persistStream(chunks, object.sha256, object.sizeBytes)
         : await mediaStore.persist(await collectMediaStream(chunks, object.sizeBytes), object.sha256);
@@ -616,6 +616,8 @@ export async function importHouseholdTransferBackup(
   return db.transaction(async (tx) => {
     await tx.exec("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
     await tx.query("SELECT id FROM households WHERE id=$1 FOR UPDATE", [logical.householdId]);
+    // A staged upload may have outlived its caller's access while restoring media.
+    if (staged) await staged.recheckAccess(tx);
     // A transfer can restore historical members but cannot revoke live access.
     if (departed.length) {
       const active = await tx.query(

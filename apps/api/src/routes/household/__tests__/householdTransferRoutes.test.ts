@@ -75,6 +75,7 @@ test("export route forwards the incoming abort signal to archive and transfer st
   });
   registerHouseholdTransferRoutes(app, {
     db: {} as Database,
+    recheckAccess: async () => assert.fail("Unexpected import transaction"),
     accessFor: () => access,
     apiError: (statusCode, message) => Object.assign(new Error(message), { statusCode }),
     receiptMediaStore: {} as ReceiptMediaStore,
@@ -100,6 +101,7 @@ test("export input status resumes uploaded chunks and isolates the input from ot
   let requestAccess = access;
   registerHouseholdTransferRoutes(app, {
     db: {} as Database,
+    recheckAccess: async () => assert.fail("Unexpected import transaction"),
     accessFor: () => requestAccess,
     apiError: (statusCode, message) => Object.assign(new Error(message), { statusCode }),
     receiptMediaStore: {} as ReceiptMediaStore,
@@ -211,6 +213,7 @@ test("pending media download validates member ownership, descriptor range and st
 
   registerHouseholdTransferRoutes(app, {
     db: {} as Database,
+    recheckAccess: async () => assert.fail("Unexpected import transaction"),
     accessFor: () => requestAccess,
     apiError: (statusCode, message) => Object.assign(new Error(message), { statusCode }),
     receiptMediaStore: {} as ReceiptMediaStore,
@@ -292,6 +295,7 @@ test("transfer routes return 413 for JSON budget overflow before creating export
         throw new Error("An oversized import must not reach the database");
       },
     } as unknown as Database,
+    recheckAccess: async () => assert.fail("Unexpected import transaction"),
     accessFor: () => access,
     apiError: (statusCode, message) => Object.assign(new Error(message), { statusCode }),
     receiptMediaStore: {} as ReceiptMediaStore,

@@ -1,6 +1,6 @@
 import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import type { Database } from "../../db/client.js";
+import type { Database, DatabaseSession } from "../../db/client.js";
 import type { AccessContext } from "../../household/accessContext.js";
 import {
   HouseholdBackupImportConflictError,
@@ -37,6 +37,7 @@ type ApiError = (statusCode: number, message: string) => Error & { statusCode: n
 interface HouseholdTransferRouteDependencies {
   db: Database;
   accessFor(request: FastifyRequest): AccessContext;
+  recheckAccess(request: FastifyRequest, tx: DatabaseSession): Promise<void>;
   apiError: ApiError;
   receiptMediaStore: ReceiptMediaStore;
   transferStore: HouseholdTransferStore;
@@ -137,7 +138,7 @@ function transferError(apiError: ApiError, error: unknown): never {
 
 export function registerHouseholdTransferRoutes(
   app: FastifyInstance,
-  { db, accessFor, apiError, receiptMediaStore, transferStore }: HouseholdTransferRouteDependencies,
+  { db, accessFor, recheckAccess, apiError, receiptMediaStore, transferStore }: HouseholdTransferRouteDependencies,
 ): void {
   app.post(
     "/household/transfer/exports",
@@ -325,7 +326,9 @@ export function registerHouseholdTransferRoutes(
           if (error instanceof Error) throw apiError(400, error.message);
           throw error;
         }
-        const result = await importHouseholdTransferBackup(db, receiptMediaStore, backup, archive);
+        const result = await importHouseholdTransferBackup(db, receiptMediaStore, backup, {
+          archive, recheckAccess: tx => recheckAccess(request, tx),
+        });
         return {
           result: { ...result, pendingState, pendingMedia },
           summary: householdTransferBackupSummary(backup),

@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   type ReceiptDraft,
 } from "@groceries/domain";
-import type { Database } from "./db/database.js";
+import type { Database, DatabaseSession } from "./db/database.js";
 import { searchOpenFoodFactsProducts } from "./products/productData.js";
 import {
   historyLotMovements,
@@ -198,6 +198,15 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     return access;
   };
 
+  // Long media operations must recheck the same caller inside the write transaction.
+  const recheckAccess = async (request: FastifyRequest, tx: DatabaseSession) => {
+    const expected = accessFor(request);
+    const current = await requireRequestAccess(tx, request, { ...accessOptions, lockForWrite: true });
+    if (current.householdId !== expected.householdId || current.memberId !== expected.memberId) {
+      throw apiError(401, "Household access changed during the request");
+    }
+  };
+
   registerManualReceiptDraftRoute(app, {
     accessFor,
     apiError,
@@ -205,7 +214,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     readIntake: (householdId, intakeId) => readReceiptIntakeStatus(db, householdId, intakeId),
     recoverFailedIntake: (request, intakeId, body) => recoverFailedReceiptIntake(
       db, receiptMediaStore, accessFor(request), intakeId, body,
-      tx => requireRequestAccess(tx, request, { ...accessOptions, lockForWrite: true }),
+      tx => recheckAccess(request, tx),
     ),
   });
 
@@ -305,6 +314,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
   if (householdTransferStore) {
     registerHouseholdTransferRoutes(app, {
       db,
+      recheckAccess,
       accessFor,
       apiError,
       receiptMediaStore,
