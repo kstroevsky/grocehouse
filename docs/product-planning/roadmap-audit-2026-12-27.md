@@ -4,6 +4,20 @@
 
 Scope reviewed at `77c7dc0` on `refactor/backend-technological-shift`, plus the [CI correction](../../scripts/postgres-concurrency.sh) in `4d473f4`. At the application checkpoint the checkout was 94 commits ahead of its local tracking ref. No fresh remote comparison, hosted CI run or deployment is implied. The assessment uses the [17-area feature matrix](groceries-app-feature-status-matrix.md), [delivery gates](groceries-app-plan.md#current-delivery-and-evidence-gates), [architecture](own-app-architecture.md), [overview](own-app-architecture-review.md) and the backend remediation, Android OCR, Kitchen and Product Intelligence handoffs. Earlier dated device and benchmark reports are historical evidence. Phone, household and new OCR dataset trials remain deferred.
 
+## Interrupted joins on Android
+
+On 29 December 2026 at `02004b2`, the Android 16 API 36 ARM64 emulator ran an isolated release build with authenticated sessions enabled. The QA package used the debug signing key and loopback HTTP through an emulator port forward. APK SHA-256 was `e9c1e9f2e7da5cdec76d7e64a5685d28528e35bf3f3bf565a5707c4c9c45e425`. A temporary local proxy controlled timing around the Fastify API backed by a disposable PGlite database. Two synthetic members used separate operator invitations.
+
+| Scenario | Observed result |
+|---|---|
+| Hold the first join before forwarding it to the API. Force-stop the app and reopen it. | Session validation returned 401. The phone showed **Retry saved session** and **Cancel join** and did not open Kitchen. |
+| Release the original request, then select **Retry saved session**. | One join completed. Session validation and household snapshot returned 200. Kitchen opened without another join. A second cold start validated the session, loaded the snapshot and showed SQLite v9 with zero queued changes. Logout returned 200. |
+| Join as the second member. After the API accepts, substitute HTTP 503 for the success response. Choose **Cancel**. | The app warned that cancellation could end this phone’s access. The API returned 200 to `DELETE /session/join`. A cold start showed **Connect household** with no further request in the observation window. |
+
+Android System UI briefly stopped responding during emulator startup. The first automated code entry was truncated and the API rejected it. Retrying with the complete code succeeded. The app crash log was empty for the QA package. The test app, port forward, database and emulator session were removed or stopped after the run.
+
+This covers a fresh SQLite v9 installation and interrupted joins on one emulator. Physical devices, upgrade from an installed older version, hosted HTTPS and the household trial remain open.
+
 ## V7 local verification
 
 On 29 December 2026 at `c55640a`, `pnpm worker:rehearse --pooled --capacity` ran the bundled Worker with a restricted PostgreSQL 18 login, a two-connection transaction pool and emulated storage. It checked the V7 departure list, reviewed stocktake data, receipt bytes and replay. The same run verified owner invitations, removal, session revocation and separate household rosters.
