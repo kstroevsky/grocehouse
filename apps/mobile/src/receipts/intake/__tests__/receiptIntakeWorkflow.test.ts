@@ -1045,6 +1045,51 @@ function savedRecovery(native: NativeReceiptOcrResult) {
   return { h, workflow, saved, intake, source, payload, queued };
 }
 
+test("completed Android recovery checks the queued evidence before fetching or clearing a draft", async () => {
+  const { h, workflow, intake, source, payload, queued } = savedRecovery(nativeReceiptResult());
+  const completed = { ...intake, state: "completed" as const, draftId: "accepted" };
+  h.runtime.fetchDraft = async () => assert.fail("must not fetch an unverified draft");
+  for (const patch of [
+    { nativeFingerprint: undefined },
+    { nativeFingerprint: "b".repeat(64) },
+    { source: { ...source, sha256: "c".repeat(64) } },
+    { source: { ...source, sizeBytes: 124 } },
+    { source: { ...source, contentType: "image/png" as const } },
+  ]) {
+    h.runtime.fetchIntakeStatus = async () => ({ ...completed, ...patch });
+    await assert.rejects(workflow.checkManualRecovery(), /queued Android receipt/);
+  }
+  h.runtime.fetchIntakeStatus = async () => completed;
+  h.runtime.matchesAcceptedReceiptSource = () => false;
+  await assert.rejects(workflow.checkManualRecovery(), /retained image differs/);
+  h.runtime.matchesAcceptedReceiptSource = () => true;
+  for (const row of [
+    { ...queued, kind: "receipt_draft_create" },
+    { ...queued, payload_json: "{" },
+    { ...queued, payload_json: canonicalPayloadJson({ ...payload, uri: "file://unrelated.jpg" }) },
+  ]) {
+    h.setOperation(row);
+    await assert.rejects(workflow.checkManualRecovery(), /queued Android receipt/);
+  }
+  assert.deepEqual(h.calls.reconciledDrafts, []);
+  assert.deepEqual(h.calls.releasedReceiptSources, []);
+  assert.deepEqual(h.calls.enqueued, []);
+});
+
+test("matching completed Android recovery reopens the server draft without a local image", async () => {
+  const { h, workflow, intake } = savedRecovery(nativeReceiptResult());
+  h.runtime.fetchIntakeStatus = async () => ({ ...intake, state: "completed", draftId: "accepted" });
+  h.runtime.receiptSourceAvailable = () => false;
+  h.runtime.matchesAcceptedReceiptSource = () => assert.fail("no local bytes to compare");
+  h.runtime.fetchDraft = async id => reviewDraft(id);
+  assert.equal(await workflow.checkManualRecovery(), null);
+  assert.deepEqual(h.calls.reconciledDrafts, [
+    { sessionId: "session-a", operationId: "receipt-draft:session-a", draftId: "accepted" },
+  ]);
+  assert.deepEqual(h.calls.screens, ["review"]);
+  assert.deepEqual(h.calls.enqueued, []);
+});
+
 test("tax-tagged recovery keeps the currency warning and exposes no numeric purchase fields", async () => {
   const native = nativeReceiptResult();
   native.lines = [

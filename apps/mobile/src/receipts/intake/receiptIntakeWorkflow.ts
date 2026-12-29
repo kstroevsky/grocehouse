@@ -34,22 +34,27 @@ function nonEuroMarker(lines: readonly { text: string }[]) {
   }
 }
 
-// Retain the user-entered calendar day, never the transport-only noon time.
-// Suggested charges, quantities and roles stay out of the manual command.
-function recoveryEvidence(session: ReceiptSessionRow, image: OutboxRecord, intake: ReceiptIntakeStatus): ManualRecoveryCheck {
+function matchingNativeSubmission(session: ReceiptSessionRow, image: OutboxRecord, intake: ReceiptIntakeStatus) {
   if (image.kind !== "receipt_native_create" || !intake.nativeFingerprint
-    || image.operation_id !== `receipt-draft:${session.id}`) return { rows: [] };
+    || image.operation_id !== `receipt-draft:${session.id}`) return;
   let payload: unknown;
   try {
     payload = JSON.parse(image.payload_json);
   } catch {
-    return { rows: [] };
+    return;
   }
   const parsed = nativeReceiptCommandSchema.safeParse(payload);
   if (!parsed.success || parsed.data.sessionId !== session.id || parsed.data.uri !== session.source_uri
-    || parsed.data.originalName !== session.source_name) return { rows: [] };
+    || parsed.data.originalName !== session.source_name) return;
   const saved = parsed.data.nativeSubmission;
-  if (!matchesNativeIntake(saved, intake)) return { rows: [] };
+  return matchesNativeIntake(saved, intake) ? saved : undefined;
+}
+
+// Retain the user-entered calendar day, never the transport-only noon time.
+// Suggested charges, quantities and roles stay out of the manual command.
+function recoveryEvidence(session: ReceiptSessionRow, image: OutboxRecord, intake: ReceiptIntakeStatus): ManualRecoveryCheck {
+  const saved = matchingNativeSubmission(session, image, intake);
+  if (!saved) return { rows: [] };
   const region = (box: { left: number; top: number; right: number; bottom: number }) => ({
     page: 0, x: box.left / saved.imageWidth, y: box.top / saved.imageHeight,
     width: (box.right - box.left) / saved.imageWidth, height: (box.bottom - box.top) / saved.imageHeight,
@@ -445,6 +450,15 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
       throw new Error("The selected receipt changed.");
     }
     if (intake.state === "completed" && intake.draftId) {
+      if (image.kind === "receipt_native_create" || intake.nativeFingerprint !== undefined) {
+        if (!matchingNativeSubmission(session, image, intake)) {
+          throw new Error("The completed analysis does not match the queued Android receipt. The saved attempt was kept.");
+        }
+        if (runtime.receiptSourceAvailable(session.source_uri)
+          && !runtime.matchesAcceptedReceiptSource(session.source_uri, intake.source)) {
+          throw new Error("The retained image differs from the accepted receipt. Restore the original image before recovery.");
+        }
+      }
       const draft = await runtime.fetchDraft(intake.draftId);
       if (draft.id !== intake.draftId) throw new Error("The completed receipt review identity changed.");
       const selected = runtime.currentSession();

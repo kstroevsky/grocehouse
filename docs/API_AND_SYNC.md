@@ -365,6 +365,8 @@ Ship the API and compatible v20 readers before enabling `EXPO_PUBLIC_RECEIPT_OCR
 
 ### Checking the original image during manual recovery
 
+When the local image or paired original is missing, **Check receipt on server** uses the existing intake lookup. A completed Android attempt must match the queued submission fingerprint, processing image identity and any original digest before the app fetches its draft. The phone checks the processing image when present. A missing local copy does not require another upload. A mismatch leaves the queued command intact.
+
 After the server reports a failed native intake, the mobile app can show a row from the retained image beside a manual item. It validates the saved command and matches the session, source identity, byte count, SHA-256 and submission fingerprint. It uses the original user-entered calendar day, leaving the local time for the user to enter. The noon timestamp used to transport a calendar day is never presented as the purchase time.
 
 The guide reuses the saved observations without another recognition request. Only the name and normalized image boxes reach the row guide. After the photo strip loads, the user can explicitly copy the name into an empty field. Guided items start with empty quantities and paid amounts. The guide never fills those fields or the printed total. It does not convert currency or add a new item. Normal manual entry, validation, durable submission, server reconciliation and separate confirmation remain in effect. Missing evidence disables the guide. A mismatched local image still blocks recovery under the existing source check.

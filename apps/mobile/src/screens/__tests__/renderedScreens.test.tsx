@@ -4655,7 +4655,8 @@ test("receipt intake exposes the real image actions and disables them until the 
   expect(onChooseImage).toHaveBeenCalledTimes(1);
 });
 
-test.each([false, true])("receipt intake offers restoration for missing media (JPEG still present: %s)", jpegPresent => {
+test.each([false, true])("receipt intake offers restoration for missing media (JPEG still present: %s)", async jpegPresent => {
+  const check = jest.fn(async () => null);
   const onAnalyze = jest.fn();
   const onRestoreSource = jest.fn();
   render(
@@ -4665,6 +4666,7 @@ test.each([false, true])("receipt intake offers restoration for missing media (J
       session={receiptSessionForRender()}
       sourceAvailable={jpegPresent}
       originalMissing={jpegPresent}
+      onCheckManualRecovery={check}
       busy={false}
       databaseReady
       message={null}
@@ -4685,6 +4687,11 @@ test.each([false, true])("receipt intake offers restoration for missing media (J
     expect(screen.getByText("Receipt image is no longer available on this device.")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Analyze receipt" })).toBeDisabled();
   }
+  await act(async () => {
+    fireEvent.press(screen.getByRole("button", { name: "Check receipt on server" }));
+  });
+  expect(check).toHaveBeenCalledTimes(1);
+  expect(screen.queryByLabelText("Store name")).toBeNull();
   fireEvent.press(screen.getByRole("button", { name: "Restore receipt image" }));
   expect(onRestoreSource).toHaveBeenCalledTimes(1);
   expect(onAnalyze).not.toHaveBeenCalled();

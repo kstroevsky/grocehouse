@@ -189,7 +189,8 @@ export function ReceiptIntakeScreen(props: {
               </View>
             ) : null}
             {props.session.status === "selected" && props.onCheckManualRecovery ? (
-              <Button label="Enter failed receipt manually" secondary disabled={props.busy || !props.databaseReady} onPress={async () => {
+              <Button label={props.sourceAvailable && !props.originalMissing ? "Enter failed receipt manually" : "Check receipt on server"}
+                secondary disabled={props.busy || !props.databaseReady} onPress={async () => {
                 const generation = localOcrGeneration.current;
                 const checked = await props.onCheckManualRecovery?.();
                 if (sourceIdentity && checked && generation === localOcrGeneration.current) {
