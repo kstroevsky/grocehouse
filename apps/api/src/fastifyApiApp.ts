@@ -18,13 +18,17 @@ export async function createFastifyApiApp(db: Database, options: FastifyApiAppOp
     ...(options.pluginTimeout !== undefined ? { pluginTimeout: options.pluginTimeout } : {}),
   });
 
+  // Set this before authentication, parsing or routing can return an error.
+  app.addHook("onRequest", async (_request, reply) => {
+    reply.header("cache-control", "no-store");
+  });
   await app.register(multipart, {
     limits: { files: 1, fileSize: 25 * 1024 * 1024 },
   });
   app.get("/health", async () => apiHealthStatus(db.kind));
   app.get("/ready", async (_request, reply) => {
     const readiness = await apiReadinessStatus(db, options.requiredMigrationNames);
-    return reply.header("cache-control", "no-store").code(readiness.statusCode).send(readiness.body);
+    return reply.code(readiness.statusCode).send(readiness.body);
   });
   registerP1Routes(app, db, options.routeDependencies);
   app.addHook("onClose", async () => db.close());

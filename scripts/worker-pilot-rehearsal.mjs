@@ -1,5 +1,6 @@
 // Exercise Wrangler's actual bundle. No cloud account, configured DB or live media.
 import assert from "node:assert/strict";
+import { checkPilot } from "./worker-check.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -115,6 +116,8 @@ try {
   assert.equal((await send("/ready", { token: null })).status, "ready");
   console.log("PASS liveness during connection failure, private 503 and migration readiness recovery");
   await send("/pantry", { token: null, status: 401 });
+  console.log(await checkPilot("https://localhost", [first, second, outside],
+    (input, init) => runtime.dispatchFetch(input, init)));
   const identities = await Promise.all([first, outside, second].map(token => send("/session", { token })));
   assert.deepEqual(identities.map(item => item.memberId), ["member:legacy", "outside", "second"]);
 

@@ -152,6 +152,14 @@ For monitoring, use the exact paths below without query parameters. Both accept 
 
 The installed workerd supports compatibility dates through 2026-11-17. Both rehearsals use that date locally. The deployment config targets 2026-11-28. Before the hosted pilot, replace the placeholder Hyperdrive ID in the deployment configuration and verify the binding has [query caching disabled](https://developers.cloudflare.com/hyperdrive/concepts/query-caching/). Session revocation and pantry reads after writes require current data. Verify the same scenarios against the intended HTTPS endpoint, managed PostgreSQL pool, R2 buckets and [deployed queues](docs/runbooks/receipt-extraction-queue-recovery.md). Local runs do not establish hosted behavior.
 
+## Read-only pilot check
+
+After deployment, set `GROCERIES_PILOT_ORIGIN` to the trusted HTTPS origin of the pilot API, with no path or query. Run `pnpm worker:check`. It checks the service identity and PostgreSQL readiness, then verifies that anonymous requests to `/session` and `/household/members` return 401. All responses must specify `Cache-Control: no-store`. The check uses GET requests and refuses redirects.
+
+For authenticated checks, privately supply three distinct, unexpired pilot session tokens through the environment and rerun the command. Use `GROCERIES_PILOT_FIRST_TOKEN` and `GROCERIES_PILOT_SECOND_TOKEN` for different members of one household, and `GROCERIES_PILOT_OUTSIDE_TOKEN` for a member of a separate household. Keep tokens out of shell history, reports and version control. The first two members must see the same member IDs and the third must see a disjoint roster. Omitting all three runs only the public checks.
+
+This check creates no accounts or test data. Verify writes, revocation, media, queues and two-phone behavior separately.
+
 ## Cloudflare receipt extraction queue
 
 The Worker publishes receipt extraction jobs to `grocehouse-receipt-extraction-pilot`. Its consumer processes one message per batch so a failed receipt does not cause unrelated receipts to be retried with it. A thrown extraction error leaves the message unacknowledged. Cloudflare redelivers it up to three times with a default 60-second retry delay. A duplicate delivery that finds an active extraction is explicitly delayed for 365 seconds, allowing the 360-second processing recovery threshold to pass. Completed intakes are acknowledged without running extraction again.

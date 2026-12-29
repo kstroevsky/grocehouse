@@ -7,7 +7,7 @@
     "test:boundaries": "node --test scripts/__tests__/check-boundaries.test.mjs",
     "test:android-target": "node --test scripts/__tests__/android-target.test.mjs",
     "typecheck": "pnpm -r --if-present typecheck",
-    "test": "pnpm test:boundaries && pnpm test:android-target && pnpm -r --if-present test",
+    "test": "pnpm test:boundaries && pnpm test:android-target && node --test scripts/__tests__/worker-check.test.mjs && pnpm -r --if-present test",
     "db:up": "docker compose up -d postgres",
     "db:down": "docker compose down",
     "db:migrate": "pnpm --filter @groceries/api db:migrate",
@@ -22,6 +22,7 @@
     "db:recovery:verify:pglite": "bash scripts/pglite-recovery-rehearsal.sh",
     "fixtures:write": "pnpm --filter @groceries/testing fixtures:write",
     "p0:verify": "bash scripts/p0-verify.sh",
+    "worker:check": "node scripts/worker-check.mjs",
     "worker:rehearse": "node --import tsx scripts/worker-pilot-rehearsal.mjs",
     "device:check": "bash scripts/android-target.sh get-state"
   },
