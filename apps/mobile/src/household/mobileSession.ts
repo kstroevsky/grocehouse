@@ -94,12 +94,23 @@ export async function joinHousehold(preview: InvitationPreview): Promise<MobileS
   return installMobileSession(token);
 }
 
-export async function forgetPendingJoin(preview: InvitationPreview): Promise<void> {
+export async function forgetPendingJoin(preview: InvitationPreview): Promise<"cleared" | "unconfirmed" | "not-pending"> {
   const stored = await SecureStore.getItemAsync(SESSION_KEY);
   const pending = stored && parseStoredSession(stored);
-  if (pending && "joining" in pending && pending.apiBase === API_BASE && pending.token === preview.token) {
-    await clearMobileSession();
+  if (!pending || !("joining" in pending) || pending.apiBase !== API_BASE || pending.token !== preview.token) {
+    return "not-pending";
   }
+  // Cancel must not silently sign the user in on restart if the network is down.
+  await clearMobileSession();
+  try {
+    const result = await requestResponseJson<{ cancelled: boolean }>(`${API_BASE}/session/join`, {
+      method: "DELETE", headers: authorizationHeaders(pending.token),
+    });
+    if (result?.cancelled === true) return "cleared";
+  } catch {
+    // The local credential is gone but the server may have accepted the original join.
+  }
+  return "unconfirmed";
 }
 
 export async function clearMobileSession(): Promise<void> {

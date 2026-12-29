@@ -210,9 +210,11 @@ export default function App() {
     if (sessionBusy || !invitation) return;
     setSessionBusy(true);
     try {
-      if (sessionError) await forgetPendingJoin(invitation);
+      const result = sessionError ? await forgetPendingJoin(invitation) : null;
       setInvitation(null);
-      setSessionError(null);
+      setSessionError(result === "unconfirmed"
+        ? "This phone forgot the join request. The server may still have an active session. Ask the household operator to check access."
+        : null);
     } catch (reason) {
       setSessionError(sessionErrorMessage(reason));
     } finally {

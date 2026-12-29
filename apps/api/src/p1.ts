@@ -183,7 +183,8 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
   });
   const accessByRequest = new WeakMap<FastifyRequest, AccessContext>();
   app.addHook("preHandler", async (request) => {
-    if (request.method === "POST" && (request.url === "/session/invitation" || request.url === "/session/join")) return;
+    if (request.method === "POST" && request.url === "/session/invitation") return;
+    if (request.url === "/session/join" && (request.method === "POST" || request.method === "DELETE")) return;
     if (request.url === "/health" || request.url === "/ready") return;
     accessByRequest.set(
       request,

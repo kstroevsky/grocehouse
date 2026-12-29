@@ -134,6 +134,8 @@ Creating a household also enrolls its first member. Duplicate identifiers and mi
 
 On the phone, paste the code in **Connect household**, choose **Review invitation**, check the household and member names, then select **Join household**. Check **Kitchen → Household → Show members** for the roster. A code expires after 24 hours. The last argument above sets the resulting device session lifetime in hours (1–720). Direct issuance through `pnpm --filter @groceries/api session:issue -- home-a member-alex 24` remains available for older clients.
 
+If joining is interrupted, retry online to recover a session that may have been accepted. **Cancel** forgets the pending credential on this phone and asks the server to invalidate it. If the invitation was already accepted, the member stays in the household and may need a new device invitation. If cancellation is unconfirmed, check access from a trusted device or contact the operator.
+
 - To withdraw an unused invitation, run `pnpm --filter @groceries/api household:cancel-invite -- home-a member-alex`. Existing sessions keep working. Issuing another invitation also replaces a pending one.
 - If a code may already have been used or a member needs all sessions revoked, run `pnpm --filter @groceries/api session:revoke-member -- home-a member-alex`. This cancels pending invitations and revokes all active sessions for that member in that household. Reissue access for trusted devices. Membership and history remain intact.
 

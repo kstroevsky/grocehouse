@@ -1,4 +1,4 @@
-import { acceptInvitation, prepareInvitation } from "../../household/invitations.js";
+import { acceptInvitation, cancelInvitationClaim, prepareInvitation } from "../../household/invitations.js";
 import type { FastifyInstance } from "fastify";
 import type { Database } from "../../db/client.js";
 import {
@@ -33,6 +33,13 @@ export function registerSessionRoutes(
     const token = householdSessionBearerToken(request.headers.authorization);
     if (!token || !await acceptInvitation(db, token)) throw apiError(401, "Invitation is no longer available");
     return { joined: true };
+  });
+
+  app.delete("/session/join", async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const token = householdSessionBearerToken(request.headers.authorization);
+    if (!token || !await cancelInvitationClaim(db, token)) throw apiError(401, "Device credential required");
+    return { cancelled: true };
   });
 
   app.get("/session/others", async (request, reply) => {

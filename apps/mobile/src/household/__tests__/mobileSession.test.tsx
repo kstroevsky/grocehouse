@@ -230,8 +230,26 @@ test("cancelling an interrupted join clears only the matching pending credential
   const preview = { token: "c".repeat(43), householdName: "Home", memberName: "Pat" };
   const pending = { joining: true, token: preview.token, apiBase: "https://grocehouse.test" };
   jest.mocked(SecureStore.getItemAsync).mockResolvedValue(JSON.stringify(pending));
-  await forgetPendingJoin({ ...preview, token: "d".repeat(43) });
+  await expect(forgetPendingJoin({ ...preview, token: "d".repeat(43) })).resolves.toBe("not-pending");
+  jest.mocked(SecureStore.getItemAsync).mockResolvedValueOnce(JSON.stringify({ ...pending, apiBase: "https://other.test" }));
+  await expect(forgetPendingJoin(preview)).resolves.toBe("not-pending");
   expect(SecureStore.deleteItemAsync).not.toHaveBeenCalled();
-  await forgetPendingJoin(preview);
+  expect(requestResponseJson).not.toHaveBeenCalled();
+  jest.mocked(requestResponseJson).mockResolvedValueOnce({ cancelled: true });
+  await expect(forgetPendingJoin(preview)).resolves.toBe("cleared");
+  expect(requestResponseJson).toHaveBeenCalledWith("https://grocehouse.test/session/join", {
+    method: "DELETE", headers: { authorization: "Bearer " + preview.token },
+  });
   expect(SecureStore.deleteItemAsync).toHaveBeenCalledTimes(1);
+});
+
+test("an offline cancellation clears the pending credential without claiming remote success", async () => {
+  const preview = { token: "e".repeat(43), householdName: "Home", memberName: "Pat" };
+  jest.mocked(SecureStore.getItemAsync).mockResolvedValueOnce(JSON.stringify({
+    joining: true, token: preview.token, apiBase: "https://grocehouse.test",
+  }));
+  jest.mocked(requestResponseJson).mockRejectedValueOnce(new TypeError("Network request failed"));
+  await expect(forgetPendingJoin(preview)).resolves.toBe("unconfirmed");
+  expect(SecureStore.deleteItemAsync).toHaveBeenCalledTimes(1);
+  expect(requestResponseJson).toHaveBeenCalledTimes(1);
 });

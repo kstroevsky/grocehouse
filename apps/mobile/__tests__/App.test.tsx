@@ -45,6 +45,7 @@ import { createMobileHouseholdLifecycle } from "../src/household/mobileHousehold
 import { createMobileHouseholdRuntime } from "../src/household/mobileHouseholdRuntime";
 import {
   clearMobileSession,
+  forgetPendingJoin,
   installMobileSession,
   joinHousehold,
   previewInvitation,
@@ -90,6 +91,7 @@ import { useMobileActionFeedback } from "../src/ui/mobileActionFeedback";
 jest.mock("../src/household/mobileHouseholdLifecycle", () => ({ createMobileHouseholdLifecycle: jest.fn() }));
 jest.mock("../src/household/mobileSession", () => ({
   clearMobileSession: jest.fn(),
+  forgetPendingJoin: jest.fn(),
   installMobileSession: jest.fn(),
   joinHousehold: jest.fn(),
   previewInvitation: jest.fn(),
@@ -1797,6 +1799,32 @@ test("joining shows the household and member before activating a session", async
   } finally {
     if (previous === undefined) delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
     else process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = previous;
+  }
+});
+
+test("cancelling after a lost join response warns when server cancellation is unconfirmed", async () => {
+  const prior = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+  process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
+  const preview = { token: "pending-claim", householdName: "Shared home", memberName: "Alex" };
+  jest.mocked(loadMobileSession).mockResolvedValueOnce(null);
+  jest.mocked(previewInvitation).mockResolvedValueOnce(preview);
+  jest.mocked(joinHousehold).mockRejectedValueOnce(new Error("Lost response"));
+  jest.mocked(forgetPendingJoin).mockResolvedValueOnce("unconfirmed");
+  try {
+    render(<App />);
+    fireEvent.changeText(await screen.findByLabelText("Household session token"), "invite_example");
+    fireEvent.press(screen.getByLabelText("Review invitation"));
+    fireEvent.press(await screen.findByLabelText("Join household"));
+    expect(await screen.findByText("Lost response")).toBeTruthy();
+    expect(screen.getByText(/Cancel asks the server/)).toBeTruthy();
+    fireEvent.press(screen.getByLabelText("Cancel"));
+    expect(await screen.findByText(/server may still have an active session/)).toBeTruthy();
+    expect(forgetPendingJoin).toHaveBeenCalledWith(preview);
+    expect(screen.getByLabelText("Household session token")).toHaveProp("value", "");
+    expect(createMobileHouseholdLifecycle).not.toHaveBeenCalled();
+  } finally {
+    if (prior === undefined) delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+    else process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = prior;
   }
 });
 

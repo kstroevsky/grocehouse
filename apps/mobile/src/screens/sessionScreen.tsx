@@ -31,6 +31,9 @@ export function SessionScreen(props: SessionScreenProps) {
             <Text style={styles.note}>Join {props.invitation.householdName} as {props.invitation.memberName}?</Text>
             <Text style={styles.note}>Members share purchases, receipt photos and pantry changes. Only join if this is your household and name.</Text>
             {props.error ? <Text accessibilityRole="alert" style={styles.error}>{props.error}</Text> : null}
+            {props.error ? (
+              <Text style={styles.note}>Retry to reconnect. Cancel asks the server to end this phone’s session if joining succeeded.</Text>
+            ) : null}
             <Button label="Join household" disabled={props.busy} onPress={() => props.onConnect("")} />
             <Button secondary label="Cancel" disabled={props.busy} onPress={() => { setToken(""); props.onCancel(); }} />
           </>

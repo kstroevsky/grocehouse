@@ -43,6 +43,27 @@ for (const engine of ["PGlite", "PostgreSQL"]) {
     assert.deepEqual({ householdId: session.householdId, memberId: session.memberId }, access);
     assert.ok(Math.abs(Date.parse(session.expiresAt) - Date.now() - 86400000) < 60000);
     assert.equal((await db.query("SELECT 1 FROM household_sessions")).rows.length, 1);
+    const abandon = (claim: string) => app.inject({
+      method: "DELETE", url: "/session/join", headers: { authorization: `Bearer ${claim}` },
+    });
+    const retry = await issueInvitation(db, access, 1);
+    assert.equal((await abandon(retry.code)).statusCode, 401);
+    const pending = (await preview(retry.code)).json().token;
+    assert.equal((await abandon(pending)).statusCode, 200);
+    assert.equal((await accept(pending)).statusCode, 401);
+    const replacement = (await preview(retry.code)).json().token;
+    assert.equal((await abandon(pending)).statusCode, 200);
+    assert.equal((await accept(replacement)).statusCode, 200);
+    assert.equal((await abandon(replacement)).statusCode, 200);
+    assert.equal((await request("/session", replacement)).statusCode, 401);
+    const racingCode = await issueInvitation(db, access, 1);
+    const racing = (await preview(racingCode.code)).json().token;
+    const [joining, cancelling] = await Promise.all([accept(racing), abandon(racing)]);
+    assert.ok([200, 401].includes(joining.statusCode));
+    assert.deepEqual(cancelling.json(), { cancelled: true });
+    assert.equal((await accept(racing)).statusCode, 401);
+    assert.equal((await request("/session", racing)).statusCode, 401);
+    assert.equal((await request("/session", token)).statusCode, 200);
     const withdrawn = await issueInvitation(db, access, 1);
     const cancelled = (await preview(withdrawn.code)).json().token;
     assert.equal(await cancelInvitation(db, access), true);
