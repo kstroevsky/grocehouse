@@ -181,9 +181,9 @@ try {
     intakeId: "paired-intake", attemptId: "paired-attempt", imageContentType: "image/jpeg",
     imageSha256: receiptMediaSha256(jpeg), imageSizeBytes: jpeg.length,
   });
-  async function uploadPair(bytes, status = 200) {
+  async function uploadPair(bytes, status = 200, submission = paired) {
     const body = new FormData();
-    body.append("metadata", JSON.stringify(paired));
+    body.append("metadata", JSON.stringify(submission));
     body.append("original", new Blob([bytes], { type: "image/heic" }), "original.heic");
     body.append("file", new Blob([jpeg], { type: "image/jpeg" }), "receipt.jpg");
     return send("/receipt-drafts/from-observations", { body, status, originalSha256: receiptMediaSha256(bytes) });
@@ -321,6 +321,35 @@ try {
   assert.equal((await send(importPath + "/finalize", { method: "POST" })).result.insertedRecords, 0);
   await send("/stocktakes/review-session/found-items", { body: found(1), status: 409 });
   console.log("PASS stocktake review restore and duplicate protection", archive.length, "archive bytes");
+
+  const unresolved = {
+    ...paired, intakeId: "manual-pair", attemptId: "manual-pair-attempt",
+    lines: [...paired.lines, { id: "missing", text: "Unknown", bounds: null, confidence: null, elements: [] }],
+    issues: [{ lineId: "missing", reason: "missing-bounds" }],
+  };
+  await uploadPair(heic, 422, unresolved);
+  const manualPath = "/receipt-intakes/" + unresolved.intakeId;
+  assert.equal((await send(manualPath)).intake.state, "failed");
+  const manualBody = {
+    operationId: "recover-paired-receipt", storeName: "Market",
+    purchasedAt: unresolved.purchasedAt, printedTotalMinor: 199,
+    lines: [{ label: "Apple", quantity: { value: 1, unit: "piece" }, paidMinor: 199 }],
+  };
+  const recover = (token, status = 200) => send(manualPath + "/manual-recovery", { token, status, body: manualBody });
+  await recover(outside, 404);
+  await media.put(mediaKey(jpeg), Buffer.alloc(jpeg.length));
+  await recover(first, 503);
+  assert.equal((await send(manualPath)).intake.state, "failed");
+  await media.put(mediaKey(jpeg), jpeg);
+  const [saved, repeated] = await Promise.all([recover(first), recover(second)]);
+  assert.deepEqual(repeated, saved);
+  assert.equal(saved.draft.parser.provider, "manual-entry");
+  const completed = (await send(manualPath)).intake;
+  assert.equal(completed.draftId, saved.draft.id);
+  assert.equal(completed.originalSha256, receiptMediaSha256(heic));
+  assert.deepEqual(await send("/pantry"), remaining);
+  console.log("PASS manual recovery rejects corrupt media and concurrent retries share one review");
+
   await revokeHouseholdSession(db, second);
   await send("/pantry", { token: second, status: 401 });
   assert.deepEqual(await send("/pantry"), remaining);
