@@ -24,15 +24,19 @@ pnpm install --frozen-lockfile
 
 ## Verification
 
-The ordinary checks preserve application data and generated fixtures.
+Run the ordinary checks with the workspace toolchain.
 
 ```bash
 pnpm typecheck
 pnpm test
-bash scripts/postgres-concurrency.sh
 ```
 
-CI runs `pnpm typecheck`, `pnpm test`, and the PostgreSQL integration/concurrency suite.
+The dedicated PostgreSQL CI job also runs the following checks. Set `POSTGRES_TEST_ADMIN_URL` to the admin database of a **fresh disposable PostgreSQL 18 server**. The first script creates eleven databases, resets test schemas and requires zero skipped API tests. Discard the server after the run. The second command starts and removes its own Docker container for database and receipt-media recovery.
+
+```bash
+bash scripts/postgres-concurrency.sh
+pnpm db:recovery:verify
+```
 
 `pnpm p0:verify` is a reset-oriented development workflow. It runs typecheck and tests, rewrites generated fixtures, resets the selected database, migrates, seeds and smokes it, then checks the configured Android device. Use it with a disposable database and device setup intended for that workflow.
 
@@ -141,7 +145,7 @@ Run `pnpm worker:rehearse` with Docker running. It builds the Wrangler deploymen
 
 Run `pnpm worker:rehearse --pooled` to check the same workflows with a restricted database login and a two-connection [transaction pool](scripts/worker-transaction-pool.mjs). This mode downloads PgBouncer from the Alpine package repository inside the disposable container. Migrations and fixture setup use the direct administrator connection. The Worker uses the pool, which clears session state after each transaction. This deliberately tests the loss of cursors held past commit. Verify pooling again on the intended [Hyperdrive deployment](https://developers.cloudflare.com/hyperdrive/concepts/connection-pooling/).
 
-Run `pnpm worker:rehearse --capacity` or `pnpm worker:rehearse --pooled --capacity` with about 100 MB of synthetic originals. The [capacity check](scripts/transfer-capacity.mjs) relays one chunk at a time, removes only the synthetic originals and rows in the disposable fixture, restores them from the archive and checks each digest. It also checks that a sixteenth large original triggers HTTP 413 without leaving new staged objects. See the [local measurements](docs/product-planning/roadmap-audit-2026-12-27.md#v6-capacity-check).
+Run `pnpm worker:rehearse --capacity` or `pnpm worker:rehearse --pooled --capacity` with about 100 MB of synthetic originals. The [capacity check](scripts/transfer-capacity.mjs) relays one chunk at a time, removes only the synthetic originals and rows in the disposable fixture, restores them from the archive and checks each digest. It also checks that a sixteenth large original triggers HTTP 413 without leaving new staged objects. See the [local measurements](docs/product-planning/roadmap-audit-2026-12-27.md#v7-local-verification).
 
 Wrangler starts [workerEntry.ts](apps/api/src/workerEntry.ts). Fastify must finish registering routes at module startup because its router generates functions. Database connections are scoped to individual requests. The [Node HTTP bridge](https://developers.cloudflare.com/workers/runtime-apis/nodejs/http/) passes requests to the shared router. The Fastify injection adapter remains available for Node integration tests.
 
