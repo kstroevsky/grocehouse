@@ -88,7 +88,7 @@ test("owner removal requires confirmation and leaves the owner in the household"
 
 test("leaving waits for local work and signs out only after confirmed departure", async () => {
   jest.mocked(fetchHouseholdMembers).mockResolvedValue([owner, { ...member, canLeave: true }]);
-  const check = jest.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+  const check = jest.fn().mockResolvedValueOnce(false).mockRejectedValueOnce(new Error("SQLite busy")).mockResolvedValue(true);
   const onLeft = jest.fn(async () => {});
   jest.mocked(endHouseholdMembership).mockRejectedValueOnce(new Error("response lost")).mockResolvedValueOnce(undefined);
   render(<HouseholdTransferScreen authenticated memberId={member.memberId} busy={false}
@@ -103,6 +103,9 @@ test("leaving waits for local work and signs out only after confirmed departure"
   expect(await screen.findByText(/resolve queued changes/)).toBeTruthy();
   expect(endHouseholdMembership).not.toHaveBeenCalled();
   await leave();
+  expect(await screen.findByText(/No request was sent/)).toBeTruthy();
+  expect(endHouseholdMembership).not.toHaveBeenCalled();
+  await leave();
   expect(await screen.findByText(/Could not confirm membership/)).toBeTruthy();
   expect(onLeft).not.toHaveBeenCalled();
   expect(screen.queryByLabelText("Confirm leaving")).toBeNull();
@@ -110,4 +113,30 @@ test("leaving waits for local work and signs out only after confirmed departure"
   await leave();
   await waitFor(() => expect(onLeft).toHaveBeenCalledTimes(1));
   expect(endHouseholdMembership).toHaveBeenLastCalledWith(member.memberId);
+});
+
+test.each(["before", "after"])("navigation %s departure dispatch respects the server outcome", async phase => {
+  jest.mocked(fetchHouseholdMembers).mockResolvedValueOnce([owner, { ...member, canLeave: true }]);
+  let finish!: () => void;
+  const gate = new Promise<void>(resolve => { finish = resolve; });
+  const check = jest.fn(async () => {
+    if (phase === "before") await gate;
+    return true;
+  });
+  jest.mocked(endHouseholdMembership).mockImplementation(() => gate);
+  const onLeft = jest.fn(async () => {});
+  const view = render(<HouseholdTransferScreen authenticated memberId={member.memberId} busy={false}
+    message={null} error={null} resumeImportAvailable={false} canLeaveNow={check} onLeft={onLeft}
+    onExport={jest.fn()} onImport={jest.fn()} onBack={jest.fn()} />);
+  fireEvent.press(screen.getByLabelText("Show members"));
+  fireEvent.press(await screen.findByLabelText("Leave household"));
+  fireEvent.press(screen.getByLabelText("Confirm leaving"));
+  expect(check).toHaveBeenCalledTimes(1);
+  if (phase === "after") await waitFor(() => expect(endHouseholdMembership).toHaveBeenCalledTimes(1));
+  expect(onLeft).not.toHaveBeenCalled();
+  view.unmount();
+  await act(async () => { finish(); });
+  const sent = phase === "after" ? 1 : 0;
+  expect(endHouseholdMembership).toHaveBeenCalledTimes(sent);
+  expect(onLeft).toHaveBeenCalledTimes(sent);
 });

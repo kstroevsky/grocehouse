@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { endHouseholdMembership, ApiRequestError, fetchOtherSessions, signOutOtherSessions, type OtherSessionReview,
   cancelHouseholdInvitation, fetchHouseholdMembers, inviteHouseholdMember, type HouseholdMember, type PendingInvitation } from "../api";
 import { StatusBar } from "expo-status-bar";
@@ -21,6 +21,7 @@ export function HouseholdTransferScreen(props: {
   onBack(): void;
 }) {
   const [members, setMembers] = useState<HouseholdMember[] | "loading" | "failed" | null>(null);
+  const departurePending = useRef(false);
   const [removing, setRemoving] = useState<HouseholdMember | null>(null);
   const [name, setName] = useState("");
   const [pending, setPending] = useState<PendingInvitation | null>(null);
@@ -33,7 +34,10 @@ export function HouseholdTransferScreen(props: {
     const subscription = AppState.addEventListener("change", state => {
       if (state !== "active") setCode(null);
     });
-    return () => subscription.remove();
+    return () => {
+      departurePending.current = false;
+      subscription.remove();
+    };
   }, []);
 
   async function loadMembers() {
@@ -53,17 +57,25 @@ export function HouseholdTransferScreen(props: {
   }
 
   async function confirmDeparture() {
-    if (!removing || !self || busy || !props.authenticated) return;
+    if (!removing || !self || busy || departurePending.current || !props.authenticated) return;
+    departurePending.current = true;
     const leaving = removing.memberId === props.memberId;
     setSaving(true);
     setCode(null);
     setRemoving(null);
     setNotice(null);
+    let submitted = false;
     try {
-      if (leaving && (!props.onLeft || !await props.canLeaveNow?.())) {
-        setNotice("Finish any receipt or transfer and resolve queued changes before leaving.");
-        return;
+      if (leaving) {
+        const allowed = await props.canLeaveNow?.();
+        if (!departurePending.current) return;
+        if (!props.onLeft || !allowed) {
+          setNotice("Finish any receipt or transfer and resolve queued changes before leaving.");
+          return;
+        }
       }
+      // After dispatch a confirmed departure must still sign out, even after navigation.
+      submitted = true;
       await endHouseholdMembership(removing.memberId);
       if (leaving) await props.onLeft?.();
       else {
@@ -71,9 +83,14 @@ export function HouseholdTransferScreen(props: {
         setNotice(`${removing.displayName} no longer has household access.`);
       }
     } catch {
+      if (!submitted) {
+        setNotice("Could not check unfinished work on this device. No request was sent. Try again.");
+        return;
+      }
       setMembers(null);
       setNotice("Could not confirm membership. Reload members before trying again.");
     } finally {
+      departurePending.current = false;
       setSaving(false);
     }
   }

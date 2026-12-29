@@ -253,7 +253,7 @@ After migration 036, `DELETE /household/members/:memberId` requires a bearer ses
 
 V7 adds `departedMemberIds` to the relational snapshot. It rejects duplicate or unknown IDs and the exporting member. Import cannot revoke active destination memberships. Local departures persist across older imports. Readers accept V2–V6 archives, which lack departure evidence. Logical V1 export returns 409 when departures exist. Preserve a full database and media recovery set. Do not roll back to an API that ignores departures after a removal.
 
-Voluntary departure is online only. If the reply is lost, reload the roster. A revoked session must sign in again. Remote removal cannot erase device data or inspect another member's unsent changes.
+Voluntary departure is online only. Before sending the request, the phone checks SQLite for the active member’s receipt, import, export and unresolved queue entries. Unfinished work or a failed read blocks departure. Navigating away during these checks cancels the unsent request. Once sent, a confirmed departure still signs out the member. If the reply is lost, reload the roster. A revoked session must sign in again. Remote removal cannot erase device data or inspect another member's unsent changes.
 
 ## Review and revoke other sessions
 

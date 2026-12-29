@@ -63,6 +63,7 @@ import { useMobileHouseholdState } from "../src/household/mobileHouseholdState";
 import { createMobileInventoryActions } from "../src/inventory/mobileInventory";
 import { useMobileInventoryUiState } from "../src/inventory/mobileInventoryUiState";
 import {
+  activeReceiptSession,
   clearHouseholdTransferImportAttempt,
   enqueueOperation,
   outboxOperation,
@@ -140,6 +141,7 @@ jest.mock("../src/household/mobileHouseholdTransfer", () => ({
   importHouseholdTransferArchive: jest.fn(),
 }));
 jest.mock("../src/localDb", () => ({
+  activeReceiptSession: jest.fn(),
   clearHouseholdTransferImportAttempt: jest.fn(),
   enqueueOperation: jest.fn(),
   outboxOperation: jest.fn(),
@@ -308,6 +310,7 @@ beforeEach(() => {
   jest.mocked(outboxOperation).mockImplementation(async (_db, _access, id) => preparationQueue.get(id) ?? null);
   jest.mocked(unresolvedOutbox).mockImplementation(async () => [...preparationQueue.values()]);
   hardwareBackHandlers = [];
+  jest.mocked(activeReceiptSession).mockResolvedValue(null);
   jest.mocked(readHouseholdTransferImportAttempt).mockResolvedValue(null);
   jest.mocked(readHouseholdTransferExportAttempt).mockResolvedValue(null);
   jest.mocked(restoreHouseholdTransferPendingOutbox).mockResolvedValue({ inserted: 0, existing: 0 });
@@ -1813,11 +1816,26 @@ test("voluntary departure rechecks the durable queue before clearing the signed-
     render(<App />);
     fireEvent.press(await screen.findByRole("button", { name: "Household" }));
     fireEvent.press(await screen.findByLabelText("Show members"));
-    fireEvent.press(await screen.findByLabelText("Leave household"));
-    fireEvent.press(screen.getByLabelText("Confirm leaving"));
-    expect(await screen.findByText(/resolve queued changes/)).toBeTruthy();
-    expect(endHouseholdMembership).not.toHaveBeenCalled();
+    async function expectBlocked() {
+      fireEvent.press(await screen.findByLabelText("Leave household"));
+      fireEvent.press(screen.getByLabelText("Confirm leaving"));
+      expect(await screen.findByText(/resolve queued changes/)).toBeTruthy();
+      expect(endHouseholdMembership).not.toHaveBeenCalled();
+      expect(clearMobileSession).not.toHaveBeenCalled();
+    }
+    await expectBlocked();
     jest.mocked(unresolvedOutbox).mockResolvedValue([]);
+    // Persisted work may not yet be reflected in the rendered screen.
+    jest.mocked(activeReceiptSession).mockResolvedValueOnce(receiptSession);
+    await expectBlocked();
+    const attempt = { fileUri: "file:///documents/archive.json", sizeBytes: 512, sha256: "a".repeat(64), sessionId: null };
+    jest.mocked(readHouseholdTransferImportAttempt).mockResolvedValueOnce(attempt);
+    await expectBlocked();
+    jest.mocked(readHouseholdTransferExportAttempt).mockResolvedValueOnce(attempt);
+    await expectBlocked();
+    const access = { householdId: session.householdId, memberId: session.memberId };
+    expect(activeReceiptSession).toHaveBeenCalledWith(expect.anything(), access);
+    expect(readHouseholdTransferImportAttempt).toHaveBeenLastCalledWith(expect.anything(), access);
     fireEvent.press(screen.getByLabelText("Leave household"));
     fireEvent.press(screen.getByLabelText("Confirm leaving"));
     expect(await screen.findByText("Connect household")).toBeTruthy();

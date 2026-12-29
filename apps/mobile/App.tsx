@@ -55,6 +55,7 @@ import {
   type UsdaFoodCandidate,
 } from "./src/api";
 import {
+  activeReceiptSession,
   clearHouseholdTransferImportAttempt,
   enqueueOperation,
   outboxOperation,
@@ -1935,8 +1936,15 @@ function HouseholdApp(props: {
       authenticated={props.identity.kind === "session"}
       canLeaveNow={async () => {
         if (!db || receiptState.session || transferImportAttempt || householdState.pending || householdState.failedQueued) return false;
-        if (await readHouseholdTransferExportAttempt(db, access)) return false;
-        return (await unresolvedOutbox(db, access)).length === 0;
+        // Screen state can lag SQLite during startup or after a background sync.
+        const [receipt, importing, exporting] = await Promise.all([
+          activeReceiptSession(db, access),
+          readHouseholdTransferImportAttempt(db, access),
+          readHouseholdTransferExportAttempt(db, access),
+        ]);
+        if (receipt || importing || exporting) return false;
+        const queued = await unresolvedOutbox(db, access);
+        return queued.length === 0 && !sessionTransitioningRef.current && screenRef.current === "transfer";
       }}
       onLeft={() => endAuthenticatedSession(null, false)}
       memberId={access.memberId}
