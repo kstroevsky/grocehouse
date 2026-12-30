@@ -89,6 +89,23 @@ On the destination, import and cold-start. The server accepted one observation u
 
 A final cold start showed both items and zero queued changes. Android System UI stalled during emulator startup. The first Analyze tap reported a released Expo SQLite NativeStatement before any upload. A second tap worked. Two additional clean installations queued the same fixture on the first tap. The cause of the SQLite error remains unresolved. This single synthetic example establishes neither real receipt accuracy nor physical two-phone or hosted acceptance.
 
+## Android SQLite statement lifetime
+
+On 30 December 2026, following the first-Analyze error above, we tested the Android shared-object registry in `expo-modules-core@3.0.30` with `expo-sqlite@16.0.10`. The installed registry read its mutable map without the lock used for additions and removals. [Expo issue 50855](https://github.com/expo/expo/issues/50855) describes the same race. The [version-pinned pnpm patch](../../patches/expo-modules-core@3.0.30.patch) follows [Expo PR 50939](https://github.com/expo/expo/pull/50939). Both lookup paths now use the existing registry lock. No database or queue retry policy changed.
+
+**JVM reproduction.** Compile the actual registry source with lightweight substitutes for Android bridge types. In each of four rounds retain 12,000 objects, check 24,000 sequential lookups, then repeatedly resolve the retained objects by ID and by JavaScript peer while a writer registers 180,000 other objects and removes half. Verify all retained objects after the writer stops. Also verify rejection of a deliberately released ID and an invalid ID.
+
+| Registry | Concurrent iterations | False released errors | Missing peer lookups |
+|---|---:|---:|---:|
+| Installed baseline | 3,474,328 | 5,724 | 5,700 |
+| Patched | 1,079,961 | 0 | 0 |
+
+All four baseline rounds failed on live objects. Sequential checks and the two intentional rejection checks passed in both versions. Iteration counts depend on thread scheduling. This is a correctness probe, not a speed comparison. An earlier diagnostic run that lost its own weakly referenced runtime was excluded. The final harness kept its runtime alive through the end of each round.
+
+**Android check.** A temporary diagnostic entry point ran the same workload before and after the patch on an Android 16 ARM64 emulator. Each run completed 16 ML Kit receipt submissions to the local queue, 1,000 serial reads, 500 pairs of reads, 200 batches of ten reads and another 16 OCR queue cycles with overlapping reads. Both runs reported zero errors. The regular QA release used the original app entry point. Its JavaScript bundle matched the pre-patch bundle, and inspection of its compiled Android code confirmed both synchronized lookups. The app queued the synthetic PNG on the first tap with submission blocked. Cold restart retained one queued change and retried with the same bytes and observations.
+
+The isolated test reproduces a registry fault that can explain the symptom. The original tap failure was intermittent and did not recur in the unpatched Android stress run. Physical-device regression testing remains open.
+
 ## V7 local verification
 
 On 29 December 2026 at `c55640a`, `pnpm worker:rehearse --pooled --capacity` ran the bundled Worker with a restricted PostgreSQL 18 login, a two-connection transaction pool and emulated storage. It checked the V7 departure list, reviewed stocktake data, receipt bytes and replay. The same run verified owner invitations, removal, session revocation and separate household rosters.

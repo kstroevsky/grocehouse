@@ -1,0 +1,14 @@
+diff --git a/android/src/main/java/expo/modules/kotlin/sharedobjects/SharedObjectRegistry.kt b/android/src/main/java/expo/modules/kotlin/sharedobjects/SharedObjectRegistry.kt
+index 8f7a27211fe30af7b6cff884db5ee7f4b0eb9450..e3ef4429de0c1ce81aee037ef16e7eb249ca756b 100644
+--- a/android/src/main/java/expo/modules/kotlin/sharedobjects/SharedObjectRegistry.kt
++++ b/android/src/main/java/expo/modules/kotlin/sharedobjects/SharedObjectRegistry.kt
+@@ -96,3 +96,3 @@ class SharedObjectRegistry(runtimeContext: RuntimeContext) {
+   internal fun toNativeObject(id: SharedObjectId): SharedObject {
+-    val native = pairs[id.ensureWasNotRelease()]?.first
++    val native = synchronized(this) { pairs[id.ensureWasNotRelease()]?.first }
+     return native ?: throw InvalidSharedObjectIdException()
+@@ -112,3 +112,3 @@ class SharedObjectRegistry(runtimeContext: RuntimeContext) {
+     val id = SharedObjectId(js.getProperty(sharedObjectIdPropertyName).getInt())
+-    return pairs[id]?.first
++    return toNativeObjectOrNull(id)
+   }

@@ -22,6 +22,8 @@ corepack enable pnpm
 pnpm install --frozen-lockfile
 ```
 
+pnpm applies a [small Android patch](patches/expo-modules-core@3.0.30.patch) to Expo Modules Core 3.0.30. It synchronizes shared-object lookups during concurrent SQLite work. Rebuild the native app after installation. When upgrading Expo, check for [Expo PR 50939](https://github.com/expo/expo/pull/50939) or an equivalent fix and remove the patch once the installed version includes it. See the [verification results](docs/product-planning/roadmap-audit-2026-12-27.md#android-sqlite-statement-lifetime).
+
 ## Verification
 
 Run the ordinary checks with the workspace toolchain.
