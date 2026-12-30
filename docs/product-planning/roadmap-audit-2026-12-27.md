@@ -48,6 +48,18 @@ On 30 December 2026 at `b62b11a`, the Android 16 API 36 ARM64 emulator ran the S
 
 The QA app, emulator, port forward and disposable API processes were removed or stopped afterward. This run covers Android file handling and interrupted upload recovery. It does not measure optical recognition, physical two-phone transfer, a nonempty mobile queue, hosted storage or performance on accumulated household history.
 
+## Android transfer with a queued purchase
+
+On 30 December 2026 at `c9ff1d9`, two clean installations on one Android 16 API 36 ARM64 emulator used the same SQLite v9 QA APK as the preceding check. The authenticated source and destination used separate disposable PGlite databases and media stores. A loopback proxy simulated request failures.
+
+1. Enter one apple for €2.49 manually. Return HTTP 503 before the source API receives the purchase. The phone retained the pending command. The source database contained zero drafts, purchases, lots, movements and prices.
+2. Export through Android Downloads. The 1,284,041-byte V7 archive contained exactly one pending manual draft command. Its operation ID and evidence matched the intercepted request. The three-chunk archive matched the source SHA-256 `8a4d8f249379eda29ab8eea9fbd7f3f484915eb7b559f57633ab44aec79ba395`.
+3. Uninstall the QA app, prepare the exporting member on the destination and reinstall. The destination rejected the source credential. Use a fresh session to import the archive. After a cold start with manual writes still blocked, Kitchen showed one queued change and the retained manual receipt.
+4. Allow the destination to save the draft, substitute HTTP 503 for the first successful response and restart. The command stayed queued. Choose **Retry queued changes**. Both destination submissions matched the source request byte for byte. The server kept one draft and the app reported one recovered change. No stock or purchase existed before confirmation.
+5. Review the reconciled total and confirm one line. Reimport the original pending archive after confirmation. The second import inserted zero records. After another cold start Kitchen showed one apple and zero queued changes. Database counts remained one each for drafts, purchases, stock lots, movements and price observations.
+
+Both imports restored a separate 960,000-byte synthetic receipt object byte for byte. The queued purchase itself had no attached image. Pending camera media, physical two-phone transfer, hosted operation and household acceptance remain open. The QA installation, emulator and temporary services were removed or stopped after testing.
+
 ## V7 local verification
 
 On 29 December 2026 at `c55640a`, `pnpm worker:rehearse --pooled --capacity` ran the bundled Worker with a restricted PostgreSQL 18 login, a two-connection transaction pool and emulated storage. It checked the V7 departure list, reviewed stocktake data, receipt bytes and replay. The same run verified owner invitations, removal, session revocation and separate household rosters.
