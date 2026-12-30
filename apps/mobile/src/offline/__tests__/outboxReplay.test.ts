@@ -762,6 +762,17 @@ test("invalid durable commands mark the row failed", async () => {
   ]);
 });
 
+test("retrying one purchase clears its telemetry but counts only the purchase as recovered", async () => {
+  const { events, runtime } = makeRuntime([
+    { ...row("purchase"), kind: "receipt_manual_draft_create" },
+    { ...row("retry"), kind: "receipt_retry_action" },
+    { ...row("press"), kind: "receipt_review_control_press" },
+  ]);
+  const result = await createOutboxReplayCoordinator(runtime).replayQueuedOperations();
+  assert.deepEqual(events.filter(event => event.startsWith("clear:")), ["clear:purchase", "clear:retry", "clear:press"]);
+  assert.deepEqual(result, { succeeded: 1, failed: 0 });
+});
+
 test("queue replay stops after the first failed row", async () => {
   const { events, runtime } = makeRuntime([row("one"), row("two"), row("three")]);
   runtime.dispatch = async (queued) => {

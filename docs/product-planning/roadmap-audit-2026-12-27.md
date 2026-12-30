@@ -16,7 +16,25 @@ On 29 December 2026 at `02004b2`, the Android 16 API 36 ARM64 emulator ran an is
 
 Android System UI briefly stopped responding during emulator startup. The first automated code entry was truncated and the API rejected it. Retrying with the complete code succeeded. The app crash log was empty for the QA package. The test app, port forward, database and emulator session were removed or stopped after the run.
 
-This covers a fresh SQLite v9 installation and interrupted joins on one emulator. Physical devices, upgrade from an installed older version, hosted HTTPS and the household trial remain open.
+This covers a fresh SQLite v9 installation and interrupted joins on one emulator. The separate upgrade check follows below.
+
+## Android SQLite v8 to v9 upgrade
+
+On 30 December 2026, two in-place upgrades ran on a read-only Android 16 API 36 ARM64 emulator. Each run started with an isolated v8 installation built from `4827e26`, a fresh disposable local API and PGlite database, and a synthetic household and member whose IDs both contained colons. The APKs used the same QA package and signing key. The server used loopback HTTP. Android System UI stalled during startup and resumed before the purchase tests.
+
+1. Enter one apple for €2.49 manually. Let the API create the draft, then substitute HTTP 503 for successful creation responses. Check that the phone keeps the manual receipt queued.
+2. Force-stop the app and install v9 over v8 without clearing data. The original installation timestamp stayed unchanged. The saved session reopened Kitchen with the manual receipt and one queued change. The automatic retry received another substituted 503.
+3. Allow the real response and choose **Retry queued changes**. All three creation requests carried identical bytes. Each run produced one draft and zero purchases, lots, movements or price observations before confirmation.
+4. The first run reported two recoveries because the retry press itself was counted. After the fix, the second run reported **Recovered 1 queued change** and SQLite v9 showed zero queued. The API still accepted both the retry event and the subsequent review control event.
+5. On the second run, cold-start again before resuming the review. The item and total survived. Confirm the single ready line. Each run ended with one purchase, one stock lot, one movement and one price observation.
+
+| QA build | APK SHA-256 |
+|---|---|
+| SQLite v8 | `0a148dfecdf9fd82e6b38267d6338a9a952e28c0bfbc03ab328409cf3f54d40a` |
+| SQLite v9 before count fix | `e9c1e9f2e7da5cdec76d7e64a5685d28528e35bf3f3bf565a5707c4c9c45e425` |
+| SQLite v9 with count fix | `3e14715d7dc9509c1e3a261f01629770466b2382f2b3fa24593f32465bc798c2` |
+
+This establishes one manual purchase upgrade path. Interrupted archive imports, retained image files, physical devices, hosted HTTPS and household acceptance still need separate evidence. The QA installation and disposable services were removed or stopped after the run.
 
 ## V7 local verification
 

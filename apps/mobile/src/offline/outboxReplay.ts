@@ -569,11 +569,12 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
             ), 0));
           const result = await replayOutboxRowsInOrder(rows, async (row) => {
             const dispatched = await sendQueuedOperation(row);
+            // Retry and review telemetry still replay in order but do not represent household changes.
+            if (row.kind !== "receipt_retry_action" && row.kind !== "receipt_review_control_press") succeeded++;
             coordination.dispatchedByOperation.set(row.operation_id, dispatched);
             coordination.targetOperationIds.delete(row.operation_id);
             resolveTargetWaiters(row.operation_id, dispatched);
           });
-          succeeded += result.succeeded;
           if (result.failed > 0) {
             return { succeeded, failed: result.failed, dispatchedByOperation: coordination.dispatchedByOperation };
           }
