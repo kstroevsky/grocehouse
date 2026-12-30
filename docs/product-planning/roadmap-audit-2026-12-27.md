@@ -71,6 +71,24 @@ On 30 December 2026, the Android 16 API 36 ARM64 emulator used the image upload 
 
 The test did not evaluate OCR accuracy, the opt-in Android observation path, HEIC capture, physical phones or hosted operation. The manual purchase check above covers explicit confirmation separately.
 
+## Android transfer with saved ML Kit observations
+
+On 30 December 2026, the Android 16 API 36 ARM64 emulator ran the release variant of an isolated QA package with authenticated sessions and `EXPO_PUBLIC_RECEIPT_OCR_SUBMISSION=1`. Two clean installations used separate disposable PGlite databases, local media stores and Fastify over loopback HTTP. The API had no image extractor. The QA APK SHA-256 was `b0aa685dc83955d0812023662fdcfc81b7369337f6d917c13400d27fd7af3e6d`.
+
+**Build check.** Before the Gradle fix, changing the flag reused the previous image-only bundle. After declaring the Expo build inputs, running `:app:createBundleReleaseJsAndAssets` again with identical settings reused the bundle. Unsetting the flag rebuilt it and reproduced the original image-only digest. Setting it to 1 rebuilt it again and reproduced the native digest. The off and on bundle hashes started with `30207268ff96` and `a68ed39f7263` respectively.
+
+**Transfer and recovery.** Select the [existing synthetic two-item fixture](android-ocr-device-evidence-2026-12-19.md) from the gallery. Use the suggested day because the fixture has no printed date. Block the first observation upload before the source API. Export one pending `receipt_native_create` operation through Android Downloads. The three-chunk V7 archive contained 1,327,624 bytes and had SHA-256 `4b09fd1837b4ca2c9db14823e6ee42e757f62478640c7f9701a7cecf5aeed3a4`. The 28,508-byte PNG matched at selection, submission, export and destination storage. The full v20 observations matched across the intercepted request, archive and destination request.
+
+On the destination, import and cold-start. The server accepted one observation upload. Replace its success response with HTTP 503. **Retry queued changes** fetched the accepted intake and draft with no second upload. Both prices required review. The database had one draft and one extraction attempt throughout review.
+
+| Checkpoint | Purchases | Lots | Movements | Price observations |
+|---|---:|---:|---:|---:|
+| Before approval | 0 | 0 | 0 | 0 |
+| MILCH €1.00 explicitly saved and approved | 1 | 1 | 1 | 1 |
+| Cold restart, then BROT €2.00 explicitly saved and approved | 1 | 2 | 2 | 2 |
+
+A final cold start showed both items and zero queued changes. Android System UI stalled during emulator startup. The first Analyze tap reported a released Expo SQLite NativeStatement before any upload. A second tap worked. Two additional clean installations queued the same fixture on the first tap. The cause of the SQLite error remains unresolved. This single synthetic example establishes neither real receipt accuracy nor physical two-phone or hosted acceptance.
+
 ## V7 local verification
 
 On 29 December 2026 at `c55640a`, `pnpm worker:rehearse --pooled --capacity` ran the bundled Worker with a restricted PostgreSQL 18 login, a two-connection transaction pool and emulated storage. It checked the V7 departure list, reviewed stocktake data, receipt bytes and replay. The same run verified owner invitations, removal, session revocation and separate household rosters.
