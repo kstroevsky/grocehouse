@@ -34,7 +34,19 @@ On 30 December 2026, two in-place upgrades ran on a read-only Android 16 API 36 
 | SQLite v9 before count fix | `e9c1e9f2e7da5cdec76d7e64a5685d28528e35bf3f3bf565a5707c4c9c45e425` |
 | SQLite v9 with count fix | `3e14715d7dc9509c1e3a261f01629770466b2382f2b3fa24593f32465bc798c2` |
 
-This establishes one manual purchase upgrade path. Interrupted archive imports, retained image files, physical devices, hosted HTTPS and household acceptance still need separate evidence. The QA installation and disposable services were removed or stopped after the run.
+This establishes one manual purchase upgrade path. This upgrade used no images or interrupted archive transfers. The QA installation and disposable services were removed or stopped after the run.
+
+## Android V7 transfer across restart
+
+On 30 December 2026 at `b62b11a`, the Android 16 API 36 ARM64 emulator ran the SQLite v9 QA APK with the count fix listed above. Two clean installations used separate disposable PGlite databases and media directories behind the authenticated Fastify API over loopback HTTP. Android System UI stalled at emulator startup and was restarted before testing.
+
+1. Export through **Kitchen → Household** to a new subfolder in Android Downloads. The archive contained two members, one 960,000-byte synthetic receipt object and no pending work. Its 1,283,484 bytes spanned three chunks. The exported file matched the server SHA-256 `33f0fd359a3e2816a8a4c727203c2b9b5e5ed224a478ff85821b1208045b6000`.
+2. Uninstall the QA app, prepare the exporting member on a fresh server from the verified archive and reinstall the same APK. The destination rejected the source credential. Sign in with a newly issued session and select the archive using Android’s file picker.
+3. After the server saved chunk 0, the local proxy returned HTTP 503 in place of its acknowledgement. No receipt source or second membership had been inserted. Force-stop the app and rename the file in Downloads. After a cold start, **Resume import** used the retained copy without opening the picker. The API log showed one status lookup followed by uploads of chunks 1 and 2 only.
+4. Finalization inserted three records and recognized three existing records. Both names appeared on the phone. The destination had zero owner grants, purchases and lots. All 960,000 restored bytes matched the source.
+5. Select the renamed archive again. The second import inserted zero records and recognized six existing records. The media still matched. After another cold start, the screen offered **Import household archive** and SQLite reported zero queued changes.
+
+The QA app, emulator, port forward and disposable API processes were removed or stopped afterward. This run covers Android file handling and interrupted upload recovery. It does not measure optical recognition, physical two-phone transfer, a nonempty mobile queue, hosted storage or performance on accumulated household history.
 
 ## V7 local verification
 
