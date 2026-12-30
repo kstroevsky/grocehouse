@@ -58,7 +58,18 @@ On 30 December 2026 at `c9ff1d9`, two clean installations on one Android 16 API 
 4. Allow the destination to save the draft, substitute HTTP 503 for the first successful response and restart. The command stayed queued. Choose **Retry queued changes**. Both destination submissions matched the source request byte for byte. The server kept one draft and the app reported one recovered change. No stock or purchase existed before confirmation.
 5. Review the reconciled total and confirm one line. Reimport the original pending archive after confirmation. The second import inserted zero records. After another cold start Kitchen showed one apple and zero queued changes. Database counts remained one each for drafts, purchases, stock lots, movements and price observations.
 
-Both imports restored a separate 960,000-byte synthetic receipt object byte for byte. The queued purchase itself had no attached image. Pending camera media, physical two-phone transfer, hosted operation and household acceptance remain open. The QA installation, emulator and temporary services were removed or stopped after testing.
+Both imports restored a separate 960,000-byte synthetic receipt object byte for byte. The queued purchase itself had no attached image. A separate camera transfer check follows below. Physical two-phone transfer, hosted operation and household acceptance remain open. The QA installation, emulator and temporary services were removed or stopped after testing.
+
+## Android transfer with a queued camera image
+
+On 30 December 2026, the Android 16 API 36 ARM64 emulator used the image upload path with a fixed test extractor behind the authenticated Fastify API. The source and two fresh destinations used separate disposable PGlite databases and media stores over loopback HTTP. The camera photographed the emulator scene. The comparison starts at the JPEG prepared by the app. It measures transfer integrity and replay only.
+
+1. Block image submission before it reaches the source API. The source had zero drafts. Android exported one pending receipt operation and one matching pending media object in a three-chunk V7 archive. The archive was 1,360,067 bytes with SHA-256 `648e2ef0864e98aadf87b9161460470fec1ccf8f7144cb3e92fa469b65b9cac6`.
+2. Reinstall the isolated app and import the archive with a fresh session. The source upload, archived JPEG, destination upload and stored JPEG matched byte for byte on both runs. The 56,891-byte image had SHA-256 `6ccddb59cbe484261f0b950ae856ca2a468d527898d33cdaa6a8c3125dfc090d`. The client intake ID was unchanged. Each run also restored the separate 960,000-byte synthetic object.
+3. After a cold restart, let the destination save the draft and replace the successful reply with HTTP 503. On the first run, tapping **Retry queued changes** during automatic backoff queued a retry event without sending the receipt. A later retry reopened the review. The intake screen also described server analysis as local. Both issues were corrected.
+4. Repeat with the rebuilt QA APK (SHA-256 `fc9a5a392175b0934cc70b5ac1eb72dec1f4028f2c4be0a415fdbb57e571accf`). The API received the explicit retry 3.423 seconds after the substituted error, before the automatic deadline. Kitchen showed **Recovered 1 queued change** and **Resume review**. Each run logged one accepted image upload, one extraction and one draft, with no purchase, stock movement or price effect.
+
+The test did not evaluate OCR accuracy, the opt-in Android observation path, HEIC capture, physical phones or hosted operation. The manual purchase check above covers explicit confirmation separately.
 
 ## V7 local verification
 

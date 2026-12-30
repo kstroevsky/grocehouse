@@ -35,7 +35,7 @@ export function queuedChangeLabel(kind: string): string {
 }
 
 export interface QueuedChangesWorkflowRuntime<Row extends OutboxRecord = OutboxRecord> {
-  replayQueuedOperations(): Promise<{ succeeded: number; failed: number }>;
+  replayQueuedOperations(mode?: "retry"): Promise<{ succeeded: number; failed: number }>;
   refreshLocal(): Promise<void>;
   unresolvedRows(): Promise<Row[]>;
   refreshRemote(mode?: "current"): Promise<void>;
@@ -54,8 +54,8 @@ export function createQueuedChangesWorkflow<Row extends OutboxRecord>(
     return { failed, pending: rows.length - failed };
   }
 
-  async function retryQueuedChanges() {
-    const replay = await runtime.replayQueuedOperations();
+  async function replayChanges(mode?: "retry") {
+    const replay = await runtime.replayQueuedOperations(mode);
     await runtime.refreshLocal();
     let refreshed = true;
     try {
@@ -72,7 +72,7 @@ export function createQueuedChangesWorkflow<Row extends OutboxRecord>(
     await runtime.refreshHouseholdPantry("current");
     await runtime.discardFailedOperation(row.operation_id, row);
     await runtime.cleanupDiscardedOperation(row);
-    return { status: "discarded" as const, ...await retryQueuedChanges() };
+    return { status: "discarded" as const, ...await replayChanges() };
   }
 
   async function syncHouseholdNow() {
@@ -80,5 +80,5 @@ export function createQueuedChangesWorkflow<Row extends OutboxRecord>(
     return remainingChanges();
   }
 
-  return { retryQueuedChanges, discardFailedQueuedChange, syncHouseholdNow };
+  return { retryQueuedChanges: () => replayChanges("retry"), discardFailedQueuedChange, syncHouseholdNow };
 }

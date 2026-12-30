@@ -833,6 +833,27 @@ test("bulk replay requests scheduled gating while targeted replay can bypass it"
   assert.deepEqual(includeScheduledRequests, [false, true]);
 });
 
+test("explicit queue retry includes scheduled work once and keeps automatic backoff after another failure", async () => {
+  const { runtime, events } = makeRuntime([]);
+  const scheduled = row("scheduled");
+  const later = row("later");
+  const reads: boolean[] = [];
+  runtime.pendingRows = async options => {
+    reads.push(Boolean(options?.includeScheduled));
+    return options?.includeScheduled ? [scheduled, later] : [];
+  };
+  runtime.dispatch = async item => {
+    events.push("dispatch:" + item.operation_id);
+    throw new Error("offline");
+  };
+  const coordinator = createOutboxReplayCoordinator(runtime);
+  assert.deepEqual(await coordinator.replayQueuedOperations(), { succeeded: 0, failed: 0 });
+  assert.deepEqual(await coordinator.replayQueuedOperations("retry"), { succeeded: 0, failed: 1 });
+  assert.deepEqual(await coordinator.replayQueuedOperations(), { succeeded: 0, failed: 0 });
+  assert.deepEqual(reads, [false, true, false]);
+  assert.deepEqual(events.filter(event => event.startsWith("dispatch:")), ["dispatch:scheduled"]);
+});
+
 test("replay through target returns null when an earlier row fails", async () => {
   const { events, runtime } = makeRuntime([row("blocker"), row("target")]);
   runtime.dispatch = async (queued) => {

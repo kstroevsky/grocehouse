@@ -466,7 +466,7 @@ export interface OutboxReplayDrainResult {
 export interface OutboxReplayCoordination {
   activeReplay: Promise<OutboxReplayDrainResult> | null;
   requestVersion: number;
-  bulkRequested: boolean;
+  bulkRequested: false | "automatic" | "retry";
   targetOperationIds: Set<string>;
   dispatchedByOperation: Map<string, ReplayDispatchResult>;
   targetWaiters: Map<
@@ -560,7 +560,7 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
         while (true) {
           const requestVersion = coordination.requestVersion;
           const pendingRows = await runtime.pendingRows({
-            includeScheduled: coordination.targetOperationIds.size > 0,
+            includeScheduled: coordination.bulkRequested === "retry" || coordination.targetOperationIds.size > 0,
           });
           const rows = coordination.bulkRequested
             ? pendingRows
@@ -595,9 +595,10 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
     return replay;
   }
 
-  function replayQueuedOperations(): Promise<{ succeeded: number; failed: number }> {
+  function replayQueuedOperations(mode?: "retry"): Promise<{ succeeded: number; failed: number }> {
     coordination.requestVersion += 1;
-    coordination.bulkRequested = true;
+    // A concurrent background refresh must not downgrade an explicit retry.
+    if (coordination.bulkRequested !== "retry") coordination.bulkRequested = mode ?? "automatic";
     return requestedReplay().then(({ succeeded, failed }) => ({ succeeded, failed }));
   }
 

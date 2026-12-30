@@ -16,7 +16,7 @@ export type MobileHouseholdRuntimeState = MobileOutboxReplayState
   & Omit<MobileHouseholdSyncState, "replayQueuedOperations">;
 
 export interface MobileHouseholdReplay {
-  replayQueuedOperations(): Promise<{ succeeded: number; failed: number }>;
+  replayQueuedOperations(mode?: "retry"): Promise<{ succeeded: number; failed: number }>;
   replayThroughOperation(operationId: string): Promise<ReplayDispatchResult | null>;
 }
 

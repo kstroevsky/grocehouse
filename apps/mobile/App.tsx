@@ -1866,7 +1866,7 @@ function HouseholdApp(props: {
       showLocalOcrQa={process.env.EXPO_PUBLIC_RECEIPT_OCR_QA === "1"}
       onPreviewLocalOcr={recognizePrivateReceiptImage}
       onCheckLocalLabel={recognizePrivateReceiptLabel}
-      requiresPurchaseDate={nativeReceiptSubmissionEnabled}
+      nativeReceiptSubmissionEnabled={nativeReceiptSubmissionEnabled}
     />;
   }
 
