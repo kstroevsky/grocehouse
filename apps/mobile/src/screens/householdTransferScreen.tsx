@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { endHouseholdMembership, ApiRequestError, fetchOtherSessions, signOutOtherSessions, type OtherSessionReview,
   cancelHouseholdInvitation, fetchHouseholdMembers, inviteHouseholdMember, type HouseholdMember, type PendingInvitation } from "../api";
 import { StatusBar } from "expo-status-bar";
@@ -21,9 +21,11 @@ export function HouseholdTransferScreen(props: {
   onBack(): void;
 }) {
   const [members, setMembers] = useState<HouseholdMember[] | "loading" | "failed" | null>(null);
+  const departurePending = useRef(false);
   const [removing, setRemoving] = useState<HouseholdMember | null>(null);
   const [name, setName] = useState("");
   const [pending, setPending] = useState<PendingInvitation | null>(null);
+  const foregroundRevision = useRef(0);
   const [code, setCode] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -31,9 +33,17 @@ export function HouseholdTransferScreen(props: {
   const busy = props.busy || saving || members === "loading";
   useEffect(() => {
     const subscription = AppState.addEventListener("change", state => {
-      if (state !== "active") setCode(null);
+      if (state !== "active") {
+        // A late creation response must not reveal a code after the app resumes.
+        foregroundRevision.current += 1;
+        setCode(null);
+      }
     });
-    return () => subscription.remove();
+    return () => {
+      foregroundRevision.current += 1;
+      departurePending.current = false;
+      subscription.remove();
+    };
   }, []);
 
   async function loadMembers() {
@@ -53,17 +63,25 @@ export function HouseholdTransferScreen(props: {
   }
 
   async function confirmDeparture() {
-    if (!removing || !self || busy || !props.authenticated) return;
+    if (!removing || !self || busy || departurePending.current || !props.authenticated) return;
+    departurePending.current = true;
     const leaving = removing.memberId === props.memberId;
     setSaving(true);
     setCode(null);
     setRemoving(null);
     setNotice(null);
+    let submitted = false;
     try {
-      if (leaving && (!props.onLeft || !await props.canLeaveNow?.())) {
-        setNotice("Finish any receipt or transfer and resolve queued changes before leaving.");
-        return;
+      if (leaving) {
+        const allowed = await props.canLeaveNow?.();
+        if (!departurePending.current) return;
+        if (!props.onLeft || !allowed) {
+          setNotice("Finish any receipt or transfer and resolve queued changes before leaving.");
+          return;
+        }
       }
+      // After dispatch a confirmed departure must still sign out, even after navigation.
+      submitted = true;
       await endHouseholdMembership(removing.memberId);
       if (leaving) await props.onLeft?.();
       else {
@@ -71,9 +89,14 @@ export function HouseholdTransferScreen(props: {
         setNotice(`${removing.displayName} no longer has household access.`);
       }
     } catch {
+      if (!submitted) {
+        setNotice("Could not check unfinished work on this device. No request was sent. Try again.");
+        return;
+      }
       setMembers(null);
       setNotice("Could not confirm membership. Reload members before trying again.");
     } finally {
+      departurePending.current = false;
       setSaving(false);
     }
   }
@@ -89,10 +112,11 @@ export function HouseholdTransferScreen(props: {
         setPending(null);
         setNotice("Invitation cancelled.");
       } else {
+        const revision = foregroundRevision.current;
         const { code: secret, ...details } = await inviteHouseholdMember(name.trim());
         setPending(details);
         setName("");
-        if (AppState.currentState !== "background") setCode(secret);
+        if (revision === foregroundRevision.current && AppState.currentState === "active") setCode(secret);
       }
     } catch {
       // A response can be lost after the server commits. Read the roster before another write.
@@ -154,7 +178,7 @@ export function HouseholdTransferScreen(props: {
                 <Text style={styles.itemName}>Invitation for {pending.displayName}</Text>
                 <Text style={styles.note}>Expires {new Date(pending.expiresAt).toLocaleString()}</Text>
                 {code ? <>
-                  <Text style={styles.warningText}>Share privately. Anyone with this code can join. It disappears when you leave or refresh.</Text>
+                  <Text style={styles.warningText}>Share privately. Anyone with this code can join. It disappears if you switch apps, leave this screen or refresh.</Text>
                   <Text selectable>{code}</Text>
                   <Button label="Share invitation" disabled={busy} onPress={() => {
                     void Share.share({ message: code }).catch(() => setNotice("Could not open sharing. Select the code to copy it."));

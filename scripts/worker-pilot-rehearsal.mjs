@@ -147,6 +147,20 @@ try {
   await send("/session", { token: invitePreview.token, status: 401 });
   console.log("PASS invitation preview, activation, single use and independent logout");
 
+  const interrupted = await issueInvitation(db, { householdId: "household:legacy", memberId: "second" }, 1);
+  const previewInterrupted = () => send("/session/invitation", { token: interrupted.code, method: "POST" });
+  const abandoned = await previewInterrupted();
+  await send("/session/join", { token: abandoned.token, method: "DELETE" });
+  await send("/session/join", { token: abandoned.token, method: "POST", status: 401 });
+  const accepted = await previewInterrupted();
+  await send("/session/join", { token: accepted.token, method: "POST" });
+  const cancelJoin = () => send("/session/join", { token: accepted.token, method: "DELETE" });
+  assert.deepEqual(await cancelJoin(), { cancelled: true });
+  assert.deepEqual(await cancelJoin(), { cancelled: true });
+  await send("/session", { token: accepted.token, status: 401 });
+  assert.equal((await send("/session", { token: second })).memberId, "second");
+  console.log("PASS interrupted join cancellation before and after acceptance preserves other sessions");
+
   await setHouseholdOwner(db, { householdId: "household:legacy", memberId: "member:legacy" });
   const invitePath = "/household/invitations";
   const guest = { displayName: "Guest" };

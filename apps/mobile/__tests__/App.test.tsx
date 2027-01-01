@@ -45,6 +45,7 @@ import { createMobileHouseholdLifecycle } from "../src/household/mobileHousehold
 import { createMobileHouseholdRuntime } from "../src/household/mobileHouseholdRuntime";
 import {
   clearMobileSession,
+  forgetPendingJoin,
   installMobileSession,
   joinHousehold,
   previewInvitation,
@@ -63,6 +64,7 @@ import { useMobileHouseholdState } from "../src/household/mobileHouseholdState";
 import { createMobileInventoryActions } from "../src/inventory/mobileInventory";
 import { useMobileInventoryUiState } from "../src/inventory/mobileInventoryUiState";
 import {
+  activeReceiptSession,
   clearHouseholdTransferImportAttempt,
   enqueueOperation,
   outboxOperation,
@@ -89,6 +91,7 @@ import { useMobileActionFeedback } from "../src/ui/mobileActionFeedback";
 jest.mock("../src/household/mobileHouseholdLifecycle", () => ({ createMobileHouseholdLifecycle: jest.fn() }));
 jest.mock("../src/household/mobileSession", () => ({
   clearMobileSession: jest.fn(),
+  forgetPendingJoin: jest.fn(),
   installMobileSession: jest.fn(),
   joinHousehold: jest.fn(),
   previewInvitation: jest.fn(),
@@ -140,6 +143,7 @@ jest.mock("../src/household/mobileHouseholdTransfer", () => ({
   importHouseholdTransferArchive: jest.fn(),
 }));
 jest.mock("../src/localDb", () => ({
+  activeReceiptSession: jest.fn(),
   clearHouseholdTransferImportAttempt: jest.fn(),
   enqueueOperation: jest.fn(),
   outboxOperation: jest.fn(),
@@ -308,6 +312,7 @@ beforeEach(() => {
   jest.mocked(outboxOperation).mockImplementation(async (_db, _access, id) => preparationQueue.get(id) ?? null);
   jest.mocked(unresolvedOutbox).mockImplementation(async () => [...preparationQueue.values()]);
   hardwareBackHandlers = [];
+  jest.mocked(activeReceiptSession).mockResolvedValue(null);
   jest.mocked(readHouseholdTransferImportAttempt).mockResolvedValue(null);
   jest.mocked(readHouseholdTransferExportAttempt).mockResolvedValue(null);
   jest.mocked(restoreHouseholdTransferPendingOutbox).mockResolvedValue({ inserted: 0, existing: 0 });
@@ -1797,6 +1802,32 @@ test("joining shows the household and member before activating a session", async
   }
 });
 
+test("cancelling after a lost join response warns when server cancellation is unconfirmed", async () => {
+  const prior = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+  process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
+  const preview = { token: "pending-claim", householdName: "Shared home", memberName: "Alex" };
+  jest.mocked(loadMobileSession).mockResolvedValueOnce(null);
+  jest.mocked(previewInvitation).mockResolvedValueOnce(preview);
+  jest.mocked(joinHousehold).mockRejectedValueOnce(new Error("Lost response"));
+  jest.mocked(forgetPendingJoin).mockResolvedValueOnce("unconfirmed");
+  try {
+    render(<App />);
+    fireEvent.changeText(await screen.findByLabelText("Household session token"), "invite_example");
+    fireEvent.press(screen.getByLabelText("Review invitation"));
+    fireEvent.press(await screen.findByLabelText("Join household"));
+    expect(await screen.findByText("Lost response")).toBeTruthy();
+    expect(screen.getByText(/Cancel asks the server/)).toBeTruthy();
+    fireEvent.press(screen.getByLabelText("Cancel"));
+    expect(await screen.findByText(/server may still have an active session/)).toBeTruthy();
+    expect(forgetPendingJoin).toHaveBeenCalledWith(preview);
+    expect(screen.getByLabelText("Household session token")).toHaveProp("value", "");
+    expect(createMobileHouseholdLifecycle).not.toHaveBeenCalled();
+  } finally {
+    if (prior === undefined) delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+    else process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = prior;
+  }
+});
+
 test("voluntary departure rechecks the durable queue before clearing the signed-in household", async () => {
   const prior = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
   process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
@@ -1813,11 +1844,26 @@ test("voluntary departure rechecks the durable queue before clearing the signed-
     render(<App />);
     fireEvent.press(await screen.findByRole("button", { name: "Household" }));
     fireEvent.press(await screen.findByLabelText("Show members"));
-    fireEvent.press(await screen.findByLabelText("Leave household"));
-    fireEvent.press(screen.getByLabelText("Confirm leaving"));
-    expect(await screen.findByText(/resolve queued changes/)).toBeTruthy();
-    expect(endHouseholdMembership).not.toHaveBeenCalled();
+    async function expectBlocked() {
+      fireEvent.press(await screen.findByLabelText("Leave household"));
+      fireEvent.press(screen.getByLabelText("Confirm leaving"));
+      expect(await screen.findByText(/resolve queued changes/)).toBeTruthy();
+      expect(endHouseholdMembership).not.toHaveBeenCalled();
+      expect(clearMobileSession).not.toHaveBeenCalled();
+    }
+    await expectBlocked();
     jest.mocked(unresolvedOutbox).mockResolvedValue([]);
+    // Persisted work may not yet be reflected in the rendered screen.
+    jest.mocked(activeReceiptSession).mockResolvedValueOnce(receiptSession);
+    await expectBlocked();
+    const attempt = { fileUri: "file:///documents/archive.json", sizeBytes: 512, sha256: "a".repeat(64), sessionId: null };
+    jest.mocked(readHouseholdTransferImportAttempt).mockResolvedValueOnce(attempt);
+    await expectBlocked();
+    jest.mocked(readHouseholdTransferExportAttempt).mockResolvedValueOnce(attempt);
+    await expectBlocked();
+    const access = { householdId: session.householdId, memberId: session.memberId };
+    expect(activeReceiptSession).toHaveBeenCalledWith(expect.anything(), access);
+    expect(readHouseholdTransferImportAttempt).toHaveBeenLastCalledWith(expect.anything(), access);
     fireEvent.press(screen.getByLabelText("Leave household"));
     fireEvent.press(screen.getByLabelText("Confirm leaving"));
     expect(await screen.findByText("Connect household")).toBeTruthy();
@@ -1891,6 +1937,77 @@ test("authenticated session bootstrap drains the old household lifecycle before 
     } else {
       process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = previousAuthenticatedSessions;
     }
+  }
+});
+
+test.each(["Retry saved session", "Cancel join"])("an interrupted join after restart offers %s without granting access", async action => {
+  const prior = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+  process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
+  const claim = { joining: true as const, token: "p".repeat(43), apiBase: "https://grocehouse.test" };
+  jest.mocked(loadMobileSession).mockResolvedValueOnce(claim);
+  try {
+    render(<App />);
+    const button = await screen.findByLabelText(action);
+    expect(screen.queryByText(claim.token)).toBeNull();
+    expect(screen.queryByLabelText("Household session token")).toBeNull();
+    expect(createMobileHouseholdLifecycle).not.toHaveBeenCalled();
+    if (action === "Retry saved session") {
+      jest.mocked(loadMobileSession).mockResolvedValueOnce({ token: claim.token, householdId: "home", memberId: "alex" });
+      fireEvent.press(button);
+      expect(await screen.findByText("Kitchen")).toBeTruthy();
+      expect(forgetPendingJoin).not.toHaveBeenCalled();
+    } else {
+      jest.mocked(forgetPendingJoin).mockResolvedValueOnce("cleared");
+      fireEvent.press(button);
+      expect(await screen.findByLabelText("Household session token")).toBeTruthy();
+      expect(forgetPendingJoin).toHaveBeenCalledWith(claim);
+      expect(createMobileHouseholdLifecycle).not.toHaveBeenCalled();
+    }
+    expect(joinHousehold).not.toHaveBeenCalled();
+    expect(previewInvitation).not.toHaveBeenCalled();
+  } finally {
+    if (prior === undefined) delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+    else process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = prior;
+  }
+});
+
+test("retrying a saved session after startup failure never resubmits an invitation", async () => {
+  const prior = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+  process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
+  const session = { token: "saved-claim", householdId: "home", memberId: "alex" };
+  jest.mocked(loadMobileSession).mockRejectedValueOnce(new Error("Offline")).mockResolvedValueOnce(session);
+  try {
+    render(<App />);
+    expect(await screen.findByText("Offline")).toBeTruthy();
+    expect(createMobileHouseholdLifecycle).not.toHaveBeenCalled();
+    fireEvent.press(screen.getByLabelText("Retry saved session"));
+    expect(await screen.findByText("Kitchen")).toBeTruthy();
+    expect(loadMobileSession).toHaveBeenCalledTimes(2);
+    expect(joinHousehold).not.toHaveBeenCalled();
+    expect(previewInvitation).not.toHaveBeenCalled();
+    expect(installMobileSession).not.toHaveBeenCalled();
+    expect(clearMobileSession).not.toHaveBeenCalled();
+  } finally {
+    if (prior === undefined) delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+    else process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = prior;
+  }
+});
+
+test("a rejected saved session ends retry without opening the household", async () => {
+  const prior = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+  process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
+  jest.mocked(loadMobileSession).mockRejectedValueOnce(new Error("Offline")).mockResolvedValueOnce(null);
+  try {
+    render(<App />);
+    fireEvent.press(await screen.findByLabelText("Retry saved session"));
+    await waitFor(() => expect(loadMobileSession).toHaveBeenCalledTimes(2));
+    expect(await screen.findByLabelText("Household session token")).toBeTruthy();
+    expect(screen.queryByLabelText("Retry saved session")).toBeNull();
+    expect(screen.queryByText("Offline")).toBeNull();
+    expect(createMobileHouseholdLifecycle).not.toHaveBeenCalled();
+  } finally {
+    if (prior === undefined) delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+    else process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = prior;
   }
 });
 

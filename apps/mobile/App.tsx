@@ -55,6 +55,7 @@ import {
   type UsdaFoodCandidate,
 } from "./src/api";
 import {
+  activeReceiptSession,
   clearHouseholdTransferImportAttempt,
   enqueueOperation,
   outboxOperation,
@@ -79,6 +80,7 @@ import {
   joinHousehold,
   previewInvitation,
   type InvitationPreview,
+  type PendingClaim,
   loadMobileSession,
   revokeAndClearMobileSession,
 } from "./src/household/mobileSession";
@@ -171,17 +173,25 @@ export default function App() {
     activateMobileRequestIdentity(legacyIdentity);
     return legacyIdentity;
   });
-  const [invitation, setInvitation] = useState<InvitationPreview | null>(null);
+  const [invitation, setInvitation] = useState<InvitationPreview | PendingClaim | null>(null);
+  const interruptedJoin = invitation !== null && "joining" in invitation;
   const [sessionBusy, setSessionBusy] = useState(false);
   const [sessionError, setSessionError] = useState<string | null>(null);
 
+  const [restoreFailed, setRestoreFailed] = useState(false);
+  const restoring = requireAuthenticatedSessions && identity === undefined;
   useEffect(() => {
-    if (!requireAuthenticatedSessions) return;
+    if (!restoring) return;
     let active = true;
     void loadMobileSession(Platform.OS === "android" && process.env.EXPO_PUBLIC_GROCERIES_OFFLINE_SESSION === "1")
       .then((session) => {
         if (!active) return;
         if (!session) {
+          setIdentity(null);
+          return;
+        }
+        if ("joining" in session) {
+          setInvitation(session);
           setIdentity(null);
           return;
         }
@@ -192,13 +202,14 @@ export default function App() {
       .catch((reason: unknown) => {
         if (!active) return;
         clearMobileRequestIdentity();
+        setRestoreFailed(true);
         setSessionError(sessionErrorMessage(reason));
         setIdentity(null);
       });
     return () => {
       active = false;
     };
-  }, [requireAuthenticatedSessions]);
+  }, [restoring]);
 
   useEffect(() => () => clearMobileRequestIdentity(), []);
 
@@ -206,9 +217,11 @@ export default function App() {
     if (sessionBusy || !invitation) return;
     setSessionBusy(true);
     try {
-      if (sessionError) await forgetPendingJoin(invitation);
+      const result = sessionError || interruptedJoin ? await forgetPendingJoin(invitation) : null;
       setInvitation(null);
-      setSessionError(null);
+      setSessionError(result === "unconfirmed"
+        ? "This phone forgot the join request. The server may still have an active session. Ask the household operator to check access."
+        : null);
     } catch (reason) {
       setSessionError(sessionErrorMessage(reason));
     } finally {
@@ -217,7 +230,7 @@ export default function App() {
   }
 
   async function connectSession(token: string): Promise<void> {
-    if (sessionBusy) return;
+    if (sessionBusy || interruptedJoin) return;
     setSessionBusy(true);
     setSessionError(null);
     try {
@@ -227,6 +240,7 @@ export default function App() {
       }
       const session = invitation ? await joinHousehold(invitation) : await installMobileSession(token);
       setInvitation(null);
+      setRestoreFailed(false);
       const nextIdentity = sessionMobileRequestIdentity(session);
       activateMobileRequestIdentity(nextIdentity);
       setIdentity(nextIdentity);
@@ -242,7 +256,14 @@ export default function App() {
       loading={identity === undefined}
       busy={sessionBusy}
       error={sessionError}
-      invitation={invitation ? { householdName: invitation.householdName, memberName: invitation.memberName } : null}
+      invitation={invitation && !interruptedJoin ? { householdName: invitation.householdName, memberName: invitation.memberName } : null}
+      interruptedJoin={interruptedJoin}
+      onRetrySaved={restoreFailed || interruptedJoin ? () => {
+        setInvitation(null);
+        setRestoreFailed(false);
+        setSessionError(null);
+        setIdentity(undefined);
+      } : undefined}
       onCancel={() => void cancelJoin()}
       onConnect={(token) => void connectSession(token)}
     />;
@@ -1935,8 +1956,15 @@ function HouseholdApp(props: {
       authenticated={props.identity.kind === "session"}
       canLeaveNow={async () => {
         if (!db || receiptState.session || transferImportAttempt || householdState.pending || householdState.failedQueued) return false;
-        if (await readHouseholdTransferExportAttempt(db, access)) return false;
-        return (await unresolvedOutbox(db, access)).length === 0;
+        // Screen state can lag SQLite during startup or after a background sync.
+        const [receipt, importing, exporting] = await Promise.all([
+          activeReceiptSession(db, access),
+          readHouseholdTransferImportAttempt(db, access),
+          readHouseholdTransferExportAttempt(db, access),
+        ]);
+        if (receipt || importing || exporting) return false;
+        const queued = await unresolvedOutbox(db, access);
+        return queued.length === 0 && !sessionTransitioningRef.current && screenRef.current === "transfer";
       }}
       onLeft={() => endAuthenticatedSession(null, false)}
       memberId={access.memberId}

@@ -6,7 +6,7 @@ const SESSION_KEY = "grocehouse.household-session.v1";
 
 type StoredSession = MobileSessionIdentity & { apiBase?: string };
 
-type PendingClaim = { joining: true; token: string; apiBase: string };
+export type PendingClaim = { joining: true; token: string; apiBase: string };
 
 function parseStoredSession(value: string): StoredSession | PendingClaim | null {
   try {
@@ -16,6 +16,7 @@ function parseStoredSession(value: string): StoredSession | PendingClaim | null 
         ? { joining: true, token: session.token, apiBase: session.apiBase } : null;
     }
     if (
+      (session.apiBase !== undefined && typeof session.apiBase !== "string") ||
       typeof session.token !== "string" || !session.token.trim() ||
       typeof session.householdId !== "string" || !session.householdId.trim() ||
       typeof session.memberId !== "string" || !session.memberId.trim()
@@ -26,8 +27,8 @@ function parseStoredSession(value: string): StoredSession | PendingClaim | null 
       token: session.token,
       householdId: session.householdId,
       memberId: session.memberId,
-      ...(typeof session.expiresAt === "string" && typeof session.apiBase === "string"
-        ? { expiresAt: session.expiresAt, apiBase: session.apiBase } : {}),
+      ...(typeof session.apiBase === "string" ? { apiBase: session.apiBase } : {}),
+      ...(typeof session.expiresAt === "string" ? { expiresAt: session.expiresAt } : {}),
     };
   } catch {
     return null;
@@ -47,12 +48,12 @@ async function validateMobileSession(token: string): Promise<StoredSession> {
     || !("memberId" in access) || typeof access.memberId !== "string" || !access.memberId.trim()) {
     throw new Error("Invalid household session response.");
   }
-  const identity = { token, householdId: access.householdId, memberId: access.memberId };
+  const identity = { token, householdId: access.householdId, memberId: access.memberId, apiBase: API_BASE };
   if (!("expiresAt" in access)) return identity;
   if (typeof access.expiresAt !== "string" || !validExpiry(access.expiresAt)) {
     throw new Error("Invalid household session expiry.");
   }
-  return { ...identity, expiresAt: access.expiresAt, apiBase: API_BASE };
+  return { ...identity, expiresAt: access.expiresAt };
 }
 
 function validExpiry(value: string): boolean {
@@ -93,19 +94,30 @@ export async function joinHousehold(preview: InvitationPreview): Promise<MobileS
   return installMobileSession(token);
 }
 
-export async function forgetPendingJoin(preview: InvitationPreview): Promise<void> {
+export async function forgetPendingJoin(preview: InvitationPreview | PendingClaim): Promise<"cleared" | "unconfirmed" | "not-pending"> {
   const stored = await SecureStore.getItemAsync(SESSION_KEY);
   const pending = stored && parseStoredSession(stored);
-  if (pending && "joining" in pending && pending.apiBase === API_BASE && pending.token === preview.token) {
-    await clearMobileSession();
+  if (!pending || !("joining" in pending) || pending.apiBase !== API_BASE || pending.token !== preview.token) {
+    return "not-pending";
   }
+  // Cancel must not silently sign the user in on restart if the network is down.
+  await clearMobileSession();
+  try {
+    const result = await requestResponseJson<{ cancelled: boolean }>(`${API_BASE}/session/join`, {
+      method: "DELETE", headers: authorizationHeaders(pending.token),
+    });
+    if (result?.cancelled === true) return "cleared";
+  } catch {
+    // The local credential is gone but the server may have accepted the original join.
+  }
+  return "unconfirmed";
 }
 
 export async function clearMobileSession(): Promise<void> {
   await SecureStore.deleteItemAsync(SESSION_KEY);
 }
 
-export async function loadMobileSession(allowOffline = false): Promise<MobileSessionIdentity | null> {
+export async function loadMobileSession(allowOffline = false): Promise<MobileSessionIdentity | PendingClaim | null> {
   const stored = await SecureStore.getItemAsync(SESSION_KEY);
   if (!stored) return null;
   const session = parseStoredSession(stored);
@@ -118,13 +130,16 @@ export async function loadMobileSession(allowOffline = false): Promise<MobileSes
   try {
     validatedSession = await validateMobileSession(session.token);
   } catch (error) {
+    // A restart may race an outstanding join. Keep its token for explicit retry
+    // or cancellation, even when the session is not visible to the server yet.
+    if ("joining" in session) return session;
     if (error instanceof ApiRequestError && error.status === 401) {
       await clearMobileSession();
       return null;
     }
     const unavailable = error instanceof ApiRequestTimeoutError
       || (error instanceof TypeError && error.message === "Network request failed");
-    if (!("joining" in session) && allowOffline && unavailable && session.apiBase === API_BASE && session.expiresAt
+    if (allowOffline && unavailable && session.apiBase === API_BASE && session.expiresAt
       && validExpiry(session.expiresAt) && Date.parse(session.expiresAt) > Date.now()) {
       return session;
     }

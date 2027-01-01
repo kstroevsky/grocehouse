@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { Database, DatabaseSession } from "../db/database.js";
 import type { AccessContext } from "./accessContext.js";
-import { householdSessionTokenHash } from "./sessionAccess.js";
+import { householdSessionTokenHash, revokeHouseholdSession } from "./sessionAccess.js";
 
 // Only the operator CLI can grant access to an existing identity. A replacement cancels an unclaimed code.
 export async function issueInvitation(db: DatabaseSession, access: AccessContext, hours: number) {
@@ -68,6 +68,19 @@ export async function acceptInvitation(db: Database, token: string) {
     );
     return true;
   });
+}
+
+export async function cancelInvitationClaim(db: Database, token: string): Promise<boolean> {
+  if (!/^[\w-]{43}$/.test(token)) return false;
+  await db.transaction(async tx => {
+    // Serialize with the acceptance DELETE. If it won, the next statement sees
+    // the session it committed. Otherwise the invitation can be previewed again.
+    await tx.query("UPDATE household_invitations SET claim_hash=NULL WHERE claim_hash=$1",
+      [householdSessionTokenHash(token)]);
+    await revokeHouseholdSession(tx, token);
+  });
+  // An already invalidated token has the same outcome as a successful cancellation.
+  return true;
 }
 
 export async function inviteNewMember(db: Database, access: AccessContext, name: string) {

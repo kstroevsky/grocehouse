@@ -14,6 +14,7 @@ export interface AccessContext {
 interface RequestAccessOptions {
   allowLegacyAccess?: boolean;
   requireAuthenticatedSession?: boolean;
+  lockForWrite?: boolean;
 }
 
 export interface RequestAccessHeaders {
@@ -39,7 +40,7 @@ export async function requireAccessFromHeaders(
   const authorization = headerValue(headers.authorization);
   const sessionToken = householdSessionBearerToken(headers.authorization);
   if (sessionToken) {
-    const sessionAccess = await resolveHouseholdSession(db, sessionToken);
+    const sessionAccess = await resolveHouseholdSession(db, sessionToken, options.lockForWrite);
     if (!sessionAccess) throw apiError(401, "Authenticated session is invalid or expired");
     return { householdId: sessionAccess.householdId, memberId: sessionAccess.memberId };
   }

@@ -10,6 +10,8 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { receiptLineApprovalState, type ReceiptDraft } from "@groceries/domain";
 import { edekaReceipt } from "@groceries/testing";
 import type { Database } from "../../db/client.js";
+import { issueHouseholdSession, revokeHouseholdSession } from "../../household/sessionAccess.js";
+import { LEGACY_HOUSEHOLD_ID, LEGACY_MEMBER_ID } from "../../household/accessContext.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import { buildReceiptDraftFromVisionResult } from "../../ocr/receiptOcr.js";
 import { registerP1Routes, type ReceiptExtractionStrategy } from "../../p1.js";
@@ -1385,8 +1387,8 @@ test("failed image intake manual recovery preserves the source and failed extrac
 });
 
 
-test("manual recovery streams outside the write transaction and rejects a changed source before saving", async t => {
-  const db = await createTestDatabase();
+test("manual recovery rechecks access and source after streaming outside the write transaction", async t => {
+  const db = await createTestDatabase({ databaseUrl: postgresDatabaseUrl, resetDatabase: Boolean(postgresDatabaseUrl) });
   const root = await mkdtemp(join(tmpdir(), "groceries-recovery-stream-"));
   const app = await createApp(db, root, async () => { throw new Error("unreadable"); });
   const recovery = Fastify({ logger: false });
@@ -1402,10 +1404,15 @@ test("manual recovery streams outside the write transaction and rejects a change
   const store = createLocalReceiptMediaStore(root);
   const events: string[] = [];
   let changeSource = true;
+  const access = { householdId: LEGACY_HOUSEHOLD_ID, memberId: LEGACY_MEMBER_ID };
+  const issue = async () => (await issueHouseholdSession(db, access, new Date(Date.now() + 60000))).token;
+  let token = await issue();
+  let revokeBeforeTransaction = false;
   registerP1Routes(recovery, {
     ...db,
     async transaction(work) {
       events.push("transaction");
+      if (revokeBeforeTransaction) await revokeHouseholdSession(db, token);
       if (changeSource) {
         await db.query("UPDATE receipt_sources SET media_size_bytes=media_size_bytes+1");
         changeSource = false;
@@ -1424,7 +1431,7 @@ test("manual recovery streams outside the write transaction and rejects a change
     },
   });
   const recover = () => recovery.inject({
-    method: "POST", url: `/receipt-intakes/${intakeId}/manual-recovery`,
+    method: "POST", headers: { authorization: `Bearer ${token}` }, url: `/receipt-intakes/${intakeId}/manual-recovery`,
     payload: { operationId: "recover-stream-operation", storeName: "Market",
       purchasedAt: "2026-12-01T10:00:00.000Z", printedTotalMinor: 199,
       lines: [{ label: "Apple", quantity: { value: 1, unit: "piece" }, paidMinor: 199 }] },
@@ -1436,10 +1443,23 @@ test("manual recovery streams outside the write transaction and rejects a change
   assert.equal((await db.query("SELECT id FROM receipt_drafts")).rows.length, 0);
   assert.equal((await db.query("SELECT id FROM operation_intents")).rows.length, 0);
   await db.query("UPDATE receipt_sources SET media_size_bytes=$1", [bytes.length]);
+  revokeBeforeTransaction = true;
+  const denied = await recover();
+  assert.equal(denied.statusCode, 401, denied.body);
+  assert.deepEqual(events.splice(0), ["verified", "transaction"]);
+  assert.deepEqual((await db.query("SELECT state FROM receipt_intakes")).rows, [{ state: "failed" }]);
+  assert.equal((await db.query("SELECT id FROM receipt_drafts")).rows.length, 0);
+  assert.equal((await db.query("SELECT id FROM operation_intents")).rows.length, 0);
+  revokeBeforeTransaction = false;
+  token = await issue();
   const saved = await recover();
   assert.equal(saved.statusCode, 200, saved.body);
   assert.deepEqual(events.splice(0), ["verified", "transaction"]);
   assert.deepEqual((await recover()).json(), saved.json());
+  revokeBeforeTransaction = true;
+  const deniedReplay = await recover();
+  assert.equal(deniedReplay.statusCode, 401, deniedReplay.body);
+  assert.equal(deniedReplay.json().draft, undefined);
   assert.ok(!events.includes("verified"));
 });
 

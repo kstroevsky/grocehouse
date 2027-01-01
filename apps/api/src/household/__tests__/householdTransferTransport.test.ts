@@ -1,6 +1,6 @@
 import { exportHouseholdTransferBackup } from "../householdTransferBackup.js";
 import { prepareHouseholdRestore } from "../prepareRestore.js";
-import { issueHouseholdSession } from "../sessionAccess.js";
+import { issueHouseholdSession, revokeHouseholdSession } from "../sessionAccess.js";
 import { issueInvitation } from "../invitations.js";
 import { registerHouseholdMember, setHouseholdOwner } from "../memberAdmin.js";
 import { loadOpenStocktake } from "../../inventory/stocktakeRead.js";
@@ -169,6 +169,87 @@ async function stageImportArchive(
   }
   return transfer;
 }
+
+test("revoking a session during export storage withholds the descriptor and downloaded bytes", async t => {
+  const root = await mkdtemp(join(tmpdir(), "grocehouse-revoked-export-"));
+  const store = createLocalHouseholdTransferStore(root);
+  const databaseUrl = process.env.GROCERIES_HOUSEHOLD_POSTGRES_URL;
+  const { app, db } = await createTestServer({
+    databaseUrl, resetDatabase: Boolean(databaseUrl),
+    routeDependencies: { requireAuthenticatedSession: true, allowLegacyAccess: false, householdTransferStore: store },
+  });
+  t.after(async () => { await app.close(); await rm(root, { recursive: true, force: true }); });
+  await seedAccess(db);
+  const issue = async () => (await issueHouseholdSession(db, { householdId, memberId }, new Date(Date.now() + 60000))).token;
+  const first = await issue();
+  const second = await issue();
+  const survivor = await issue();
+  const create = store.createExport;
+  const read = store.readExportChunk;
+  let sessionId = "";
+  store.createExport = async (...args) => {
+    const transfer = await create(...args);
+    sessionId = transfer.sessionId;
+    await revokeHouseholdSession(db, first);
+    return transfer;
+  };
+  store.readExportChunk = async (...args) => {
+    const chunk = await read(...args);
+    await revokeHouseholdSession(db, second);
+    return chunk;
+  };
+  const response = await app.inject({
+    method: "POST", url: "/household/transfer/exports", headers: { authorization: "Bearer " + first },
+    payload: { pendingOperations: [] },
+  });
+  assert.ok(sessionId);
+  const download = (token: string) => app.inject({
+    method: "GET", url: `/household/transfer/exports/${sessionId}/chunks/0`,
+    headers: { authorization: "Bearer " + token },
+  });
+  const denied = await download(second);
+  assert.equal(denied.statusCode, 401);
+  assert.equal(denied.json().chunk, undefined);
+  assert.equal(response.statusCode, 401);
+  assert.equal(response.json().transfer, undefined);
+  assert.ok((await download(survivor)).json().chunk.bytesBase64);
+
+  const third = await issue();
+  const status = store.exportStatus;
+  store.exportStatus = async (...args) => {
+    const result = await status(...args);
+    await revokeHouseholdSession(db, third);
+    return result;
+  };
+  const lookup = await app.inject({
+    method: "GET", url: `/household/transfer/exports/${sessionId}`, headers: { authorization: "Bearer " + third },
+  });
+  assert.equal(lookup.statusCode, 401);
+  assert.equal(lookup.json().transfer, undefined);
+
+  const input = Buffer.from(JSON.stringify({ pendingOperations: [], pendingMedia: { objects: [] } }));
+  const fourth = await issue();
+  const auth = { authorization: "Bearer " + fourth };
+  const base = "/household/transfer/export-inputs";
+  const created = await app.inject({ method: "POST", url: base, headers: auth,
+    payload: { sizeBytes: input.length, sha256: sha256(input) } });
+  const path = base + "/" + created.json().transfer.sessionId;
+  const uploaded = await app.inject({ method: "PUT", url: path + "/chunks/0", headers: auth,
+    payload: { bytesBase64: input.toString("base64") } });
+  assert.equal(uploaded.statusCode, 200);
+  const finalize = store.finalizeExportInput;
+  store.finalizeExportInput = async (...args) => {
+    const result = await finalize(...args);
+    await revokeHouseholdSession(db, fourth);
+    return result;
+  };
+  const finish = (token: string) => app.inject({ method: "POST", url: path + "/finalize",
+    headers: { authorization: "Bearer " + token } });
+  const blocked = await finish(fourth);
+  assert.equal(blocked.statusCode, 401);
+  assert.equal(blocked.json().transfer, undefined);
+  assert.equal((await finish(survivor)).statusCode, 200);
+});
 
 test("staged transfer moves an archive above 4 MiB across restart and replays safely", async (context) => {
   const sourceMediaRoot = await mkdtemp(join(tmpdir(), "groceries-transport-source-media-"));
@@ -1676,12 +1757,27 @@ test("fresh authenticated installation restores the exporting identity without c
   const finalize = () => target.app.inject({
     method: "POST", url: `/household/transfer/imports/${staged.sessionId}/finalize`, headers: auth,
   });
+  // Simulate sign-out after the request passes authentication but before its database write.
+  const persist = destination.persistStream!;
+  destination.persistStream = async (...args) => {
+    const stored = await persist(...args);
+    await revokeHouseholdSession(target.db, fresh.token);
+    return stored;
+  };
+  const denied = await finalize();
+  assert.equal(denied.statusCode, 401, denied.body);
+  assert.equal(denied.json().result, undefined);
+  assert.equal(await count("receipt_sources"), 0);
+  assert.equal(await count("household_memberships"), 2);
+
+  destination.persistStream = persist;
+  auth.authorization = "Bearer " + (await issueHouseholdSession(target.db, access, expires)).token;
   const imported = await finalize();
   assert.equal(imported.statusCode, 200, imported.body);
   assert.equal((await finalize()).json().result.insertedRecords, 0);
   assert.equal(await count("household_owners"), 0);
   assert.equal(await count("household_invitations"), 0);
-  assert.equal(await count("household_sessions"), 1);
+  assert.equal(await count("household_sessions"), 2); // Only the two locally issued sessions.
   assert.equal(await count("household_memberships"), 3);
   assert.deepEqual(await destination.read(persisted.storageKey, digest), bytes);
 });

@@ -519,6 +519,7 @@ export async function recoverFailedReceiptIntake(
   access: AccessContext,
   intakeId: string,
   body: CreateManualReceiptDraftRequest,
+  recheckAccess: (tx: DatabaseSession) => Promise<void>,
 ): Promise<Record<string, unknown>> {
   const { operationId, ...evidence } = body;
   const normalizedEvidence = { ...evidence, purchasedAt: new Date(evidence.purchasedAt).toISOString() };
@@ -564,6 +565,10 @@ export async function recoverFailedReceiptIntake(
 
   return db.transaction(async (tx) => {
     await lockOperationKey(tx, storageId);
+    // Membership departures lock the household before revoking its sessions.
+    // Follow that order after the media read, including for a committed replay.
+    await tx.query("SELECT id FROM households WHERE id=$1 FOR KEY SHARE", [access.householdId]);
+    await recheckAccess(tx);
     const prior = await readExistingOperation(tx, access.householdId, operationId, hash);
     if (prior) return prior;
 

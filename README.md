@@ -103,7 +103,7 @@ pnpm --filter @groceries/api household:set-owner -- home-a member-alex
 ```
 
 1. The signed-in owner opens **Kitchen → Household → Show members**, enters a new member’s name and selects **Create invitation**.
-2. Select **Share invitation** and send the code privately. Only the initial response contains the code. If lost, refresh the roster, cancel the pending invitation and create another. One new-member invitation can be active at a time.
+2. Select **Share invitation** and send the code privately. Only the initial response contains the code. Switching apps hides it, even if the request finishes after you return. If you lose the code, refresh the roster, cancel the pending invitation and create another. One new-member invitation can be active at a time.
 3. On the other phone, paste the code in **Connect household**, review the names and choose **Join household**. The code expires after 24 hours. Acceptance creates a new member with a 30-day session and access to shared history and photos.
 
 Changing owners cancels the former owner’s outstanding invitation. Cancellation cannot remove someone who has already joined. Contact the operator for device recovery and session revocation.
@@ -133,6 +133,8 @@ pnpm --filter @groceries/api household:invite -- home-a member-alex 168
 Creating a household also enrolls its first member. Duplicate identifiers and missing households fail atomically. An operator can issue one invitation per enrolled member at a time. Send the code privately. Anyone who obtains it can claim that member’s access. Never put it in a link, issue, build variable or log.
 
 On the phone, paste the code in **Connect household**, choose **Review invitation**, check the household and member names, then select **Join household**. Check **Kitchen → Household → Show members** for the roster. A code expires after 24 hours. The last argument above sets the resulting device session lifetime in hours (1–720). Direct issuance through `pnpm --filter @groceries/api session:issue -- home-a member-alex 24` remains available for older clients.
+
+If joining is interrupted, retry online to recover a session that may have been accepted. After a restart, **Retry saved session** checks the server without using the invitation again. **Cancel join** forgets the pending credential on this phone and asks the server to invalidate it. If the invitation was already accepted, the member stays in the household and may need a new device invitation. If cancellation is unconfirmed, check access from a trusted device or contact the operator.
 
 - To withdraw an unused invitation, run `pnpm --filter @groceries/api household:cancel-invite -- home-a member-alex`. Existing sessions keep working. Issuing another invitation also replaces a pending one.
 - If a code may already have been used or a member needs all sessions revoked, run `pnpm --filter @groceries/api session:revoke-member -- home-a member-alex`. This cancels pending invitations and revokes all active sessions for that member in that household. Reissue access for trusted devices. Membership and history remain intact.
