@@ -238,8 +238,8 @@ test("kitchen exposes navigation and database readiness through the rendered con
   expect(screen.getByRole("button", { name: "Shopping" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Statistics" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "History" })).toHaveStyle({ minHeight: 48, minWidth: 48 });
-  expect(screen.getByRole("button", { name: "Household transfer" })).toHaveStyle({ minHeight: 48, minWidth: 48 });
-  fireEvent.press(screen.getByRole("button", { name: "Household transfer" }));
+  expect(screen.getByRole("button", { name: "Household" })).toHaveStyle({ minHeight: 48, minWidth: 48 });
+  fireEvent.press(screen.getByRole("button", { name: "Household" }));
   expect(onShowTransfer).toHaveBeenCalledTimes(1);
   fireEvent.press(screen.getByRole("button", { name: "History" }));
   expect(onShowHistory).toHaveBeenCalledTimes(1);
@@ -702,6 +702,11 @@ test("cook shows attributed history for partly eaten active dishes without closi
   expect(screen.getByText("Loading meal history…")).toBeTruthy();
   view.rerender(makeScreen({ preparationId: dish.preparationId, detail, loading: false, error: null }));
   expect(screen.getByText(/Housemate.*recorded by Cook/)).toBeTruthy();
+  view.rerender(makeScreen({
+    preparationId: dish.preparationId, loading: false, error: null,
+    detail: { ...detail, formerMembers: [{ memberId: "member-other", displayName: "Sam" }] },
+  }));
+  expect(screen.getByText(/Sam \(former member\).*recorded by Cook/)).toBeTruthy();
   expect(screen.getByRole("button", { name: "Ate all of Family soup" })).toBeEnabled();
   fireEvent.press(screen.getByRole("button", { name: `Hide ${name}` }));
   expect(onViewPreparedDishHistory).toHaveBeenLastCalledWith(dish);

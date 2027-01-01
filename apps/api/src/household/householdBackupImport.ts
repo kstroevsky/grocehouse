@@ -15,6 +15,7 @@ import {
   HOUSEHOLD_TRANSFER_V3_STOCKTAKE_OBSERVATION_COLUMNS,
   householdTransferLogicalBackup,
   validateHouseholdTransferMedia,
+  validateDepartures,
   householdTransferStocktakeObservations,
   type HouseholdTransferBackup,
 } from "./householdTransferBackup.js";
@@ -585,10 +586,12 @@ export async function importHouseholdTransferBackup(
   backup: HouseholdTransferBackup,
   archive?: HouseholdTransferImportReader,
 ): Promise<HouseholdTransferImportResult> {
-  const review = backup.formatVersion === 6
+  const review = backup.formatVersion >= 6
     ? validateStocktakeReview(backup.householdId, backup.tables, backup.recordCounts)
     : { stocktake_photo_proposals: [], stocktake_found_items: [] };
   const logical = householdTransferLogicalBackup(backup);
+  const departed = backup.formatVersion === 7
+    ? validateDepartures(backup.departedMemberIds, logical.tables.household_memberships, backup.pendingState.memberId) : [];
   const stocktakeObservations = householdTransferStocktakeObservations(backup);
   // Validate all objects before external writes. Content-addressed media may be
   // safely reused on retry if a later persistence or database operation fails.
@@ -613,9 +616,24 @@ export async function importHouseholdTransferBackup(
   return db.transaction(async (tx) => {
     await tx.exec("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE");
     await tx.query("SELECT id FROM households WHERE id=$1 FOR UPDATE", [logical.householdId]);
+    // A transfer can restore historical members but cannot revoke live access.
+    if (departed.length) {
+      const active = await tx.query(
+        "SELECT 1 FROM active_household_memberships WHERE household_id=$1 AND member_id=ANY($2::text[]) LIMIT 1",
+        [logical.householdId, departed],
+      );
+      if (active.rows.length) throw new HouseholdBackupImportConflictError("Departed member is active at destination");
+    }
     const inserted = { stocktake_observations: 0, stocktake_photo_proposals: 0, stocktake_found_items: 0 };
     const existing = { ...inserted };
     const base = await importHouseholdBackupTransaction(tx, logical, async () => {
+      if (departed.length) {
+        await tx.query(
+          `INSERT INTO household_departures(household_id,member_id)
+           SELECT $1,id FROM unnest($2::text[]) AS ids(id) ON CONFLICT DO NOTHING`,
+          [logical.householdId, departed],
+        );
+      }
       const observations = await importStocktakeObservations(tx, stocktakeObservations);
       inserted.stocktake_observations = observations.inserted;
       existing.stocktake_observations = observations.existing;
@@ -623,7 +641,7 @@ export async function importHouseholdTransferBackup(
         inserted[table] = await importReviewRows(tx, table, review[table]);
         existing[table] = review[table].length - inserted[table];
       }
-      if (backup.formatVersion === 6 && logical.tables.stocktake_sessions.length
+      if (backup.formatVersion >= 6 && logical.tables.stocktake_sessions.length
         && await invalidReviewReferences(tx, logical.householdId, logical.tables.stocktake_sessions.map(row => row.id))) {
         throw new HouseholdBackupImportConflictError("Backup conflicts with existing stocktake evidence");
       }

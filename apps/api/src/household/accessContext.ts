@@ -62,7 +62,7 @@ export async function requireAccessFromHeaders(
   };
   const membership = await db.query<{ household_id: string } & Record<string, unknown>>(
     `SELECT household_id
-       FROM household_memberships
+       FROM active_household_memberships
       WHERE household_id=$1 AND member_id=$2`,
     [access.householdId, access.memberId],
   );

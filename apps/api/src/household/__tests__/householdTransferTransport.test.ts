@@ -1,4 +1,8 @@
 import { exportHouseholdTransferBackup } from "../householdTransferBackup.js";
+import { prepareHouseholdRestore } from "../prepareRestore.js";
+import { issueHouseholdSession } from "../sessionAccess.js";
+import { issueInvitation } from "../invitations.js";
+import { registerHouseholdMember, setHouseholdOwner } from "../memberAdmin.js";
 import { loadOpenStocktake } from "../../inventory/stocktakeRead.js";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -142,7 +146,7 @@ async function readExportArchive(
 async function stageImportArchive(
   app: Awaited<ReturnType<typeof createTestServer>>["app"],
   archive: Buffer,
-  requestHeaders = headers(),
+  requestHeaders: Record<string, string> = headers(),
 ): Promise<ImportStatus> {
   const created = await app.inject({
     method: "POST",
@@ -1616,3 +1620,68 @@ for (const engine of ["PGlite", "PostgreSQL"]) {
     }
   });
 }
+
+test("fresh authenticated installation restores the exporting identity without copying access rights", async t => {
+  const root = await mkdtemp(join(tmpdir(), "grocehouse-restore-"));
+  const media = createLocalReceiptMediaStore(join(root, "source"));
+  const destination = createLocalReceiptMediaStore(join(root, "destination"));
+  const source = await createTestServer({ routeDependencies: { receiptMediaStore: media } });
+  const databaseUrl = process.env.GROCERIES_HOUSEHOLD_POSTGRES_URL;
+  const target = await createTestServer({
+    databaseUrl, resetDatabase: Boolean(databaseUrl),
+    routeDependencies: {
+      requireAuthenticatedSession: true, allowLegacyAccess: false, receiptMediaStore: destination,
+      householdTransferStore: createLocalHouseholdTransferStore(join(root, "stage")),
+    },
+  });
+  t.after(async () => {
+    await source.app.close();
+    await target.app.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const access = { householdId, memberId };
+  const bytes = Buffer.alloc(HOUSEHOLD_TRANSFER_CHUNK_SIZE_BYTES + 15, 123);
+  const { persisted, digest } = await seedRetainedSource(source.db, media, bytes);
+  await registerHouseholdMember(source.db, { householdId, memberId: "member:two" }, "Second");
+  await setHouseholdOwner(source.db, access);
+  await issueInvitation(source.db, access, 24);
+  const expires = new Date(Date.now() + 60000);
+  const old = await issueHouseholdSession(source.db, access, expires);
+  const file = join(root, "backup.json");
+  const response = await source.app.inject({
+    method: "POST", url: "/household/transfer/exports", headers: { authorization: "Bearer " + old.token },
+    payload: { pendingOperations: [] },
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  const transfer = response.json().transfer;
+  const archive = await readExportArchive(source.app, transfer);
+  await writeFile(file, archive);
+  const prepare = () => prepareHouseholdRestore(target.db, access, file, transfer.sha256);
+  const count = async (table: string) => (await target.db.query(`SELECT 1 FROM ${table}`)).rows.length;
+  await assert.rejects(prepareHouseholdRestore(target.db, access, file, "0".repeat(64)), /SHA-256/);
+  await assert.rejects(prepareHouseholdRestore(target.db, { ...access, householdId: "wrong" }, file, transfer.sha256), /householdId/);
+  await assert.rejects(prepareHouseholdRestore(target.db, { ...access, memberId: "member:two" }, file, transfer.sha256), /another member/);
+  assert.equal(await count("households"), 1); // Migration seed only.
+  await assert.rejects(issueHouseholdSession(target.db, access, expires), /membership/);
+  await prepare();
+  await assert.rejects(prepare(), /duplicate key/);
+  assert.equal(await count("household_memberships"), 2); // Seed plus exporting member only.
+  assert.equal(await count("receipt_sources"), 0);
+  assert.equal(await count("household_sessions"), 0);
+  const oldSession = await target.app.inject({ method: "GET", url: "/session", headers: { authorization: "Bearer " + old.token } });
+  assert.equal(oldSession.statusCode, 401);
+  const fresh = await issueHouseholdSession(target.db, access, expires);
+  const auth = { authorization: "Bearer " + fresh.token };
+  const staged = await stageImportArchive(target.app, archive, auth);
+  const finalize = () => target.app.inject({
+    method: "POST", url: `/household/transfer/imports/${staged.sessionId}/finalize`, headers: auth,
+  });
+  const imported = await finalize();
+  assert.equal(imported.statusCode, 200, imported.body);
+  assert.equal((await finalize()).json().result.insertedRecords, 0);
+  assert.equal(await count("household_owners"), 0);
+  assert.equal(await count("household_invitations"), 0);
+  assert.equal(await count("household_sessions"), 1);
+  assert.equal(await count("household_memberships"), 3);
+  assert.deepEqual(await destination.read(persisted.storageKey, digest), bytes);
+});

@@ -1,3 +1,6 @@
+import { endMembership } from "../../household/memberAdmin.js";
+import { inviteNewMember } from "../../household/invitations.js";
+import { householdSessionBearerToken } from "../../household/sessionAccess.js";
 import type { FastifyInstance, FastifyRequest } from "fastify";
 import type { AccessContext } from "../../household/accessContext.js";
 import type { Database, DatabaseSession } from "../../db/client.js";
@@ -72,25 +75,77 @@ export function registerHouseholdRoutes(
     });
   });
 
-  app.get("/household/members", async (request) => {
+  app.get("/household/members", async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const authenticated = Boolean(householdSessionBearerToken(request.headers.authorization));
     const access = accessFor(request);
     const result = await db.query<{
       member_id: string;
       display_name: string;
+      owner_id: string | null;
+      pending_id: string | null;
+      invited_name: string | null;
+      expires_at: Date | string | null;
     } & Record<string, unknown>>(
-      `SELECT membership.member_id, member.display_name
-         FROM household_memberships membership
+      `SELECT membership.member_id, member.display_name, o.member_id AS owner_id,
+              i.member_id AS pending_id, i.invited_name, i.expires_at
+         FROM active_household_memberships membership
          JOIN members member ON member.id=membership.member_id
+         LEFT JOIN household_owners o ON o.household_id=membership.household_id AND o.member_id=membership.member_id
+         LEFT JOIN household_invitations i ON i.household_id=o.household_id AND i.issued_by=o.member_id
+           AND i.expires_at>now() AND o.member_id=$2 AND $3::boolean
         WHERE membership.household_id=$1
         ORDER BY member.display_name, membership.member_id`,
-      [access.householdId],
+      [access.householdId, access.memberId, authenticated],
     );
     return {
       members: result.rows.map((row) => ({
         memberId: row.member_id,
         displayName: row.display_name,
+        ...(row.owner_id ? { owner: true } : {}),
+        ...(authenticated && row.member_id === access.memberId && !row.owner_id
+          && result.rows.some(member => member.owner_id) ? { canLeave: true } : {}),
+        ...(authenticated && row.owner_id === access.memberId ? { canInvite: true } : {}),
+        ...(row.pending_id && row.expires_at ? { pendingInvitation: {
+          id: row.pending_id, displayName: row.invited_name, expiresAt: new Date(row.expires_at).toISOString(),
+        } } : {}),
       })),
     };
+  });
+
+  app.delete<{ Params: { memberId: string } }>("/household/members/:memberId", async request => {
+    const actor = accessFor(request);
+    if (!householdSessionBearerToken(request.headers.authorization)) throw apiError(401, "Sign in to manage membership");
+    const result = await endMembership(db, actor, request.params.memberId);
+    if (result === "forbidden") throw apiError(403, "Only the owner can remove another member");
+    if (result === "owner-required") throw apiError(409, "Assign another owner before leaving");
+    if (result === "missing") throw apiError(404, "Active membership not found");
+    return { ended: true };
+  });
+
+  app.post("/household/invitations", { bodyLimit: 1024 }, async (request, reply) => {
+    reply.header("cache-control", "no-store");
+    const access = accessFor(request);
+    if (!householdSessionBearerToken(request.headers.authorization)) throw apiError(401, "Sign in to invite members");
+    const body = request.body;
+    if (!body || typeof body !== "object" || Object.keys(body).length !== 1 || !("displayName" in body)
+      || typeof body.displayName !== "string" || !body.displayName.trim() || body.displayName.trim().length > 120
+      || /[\u0000-\u001f\u007f]/.test(body.displayName)) throw apiError(400, "Provide one member name");
+    const result = await inviteNewMember(db, access, body.displayName.trim());
+    if (result === "forbidden") throw apiError(403, "Only the household owner can invite members");
+    if (result === "conflict") throw apiError(409, "Name already in use or invitation pending. Refresh members.");
+    return result;
+  });
+
+  app.delete<{ Params: { id: string } }>("/household/invitations/:id", async request => {
+    const access = accessFor(request);
+    if (!householdSessionBearerToken(request.headers.authorization)) throw apiError(401, "Sign in to cancel invitations");
+    const result = await db.query(
+      `DELETE FROM household_invitations WHERE household_id=$1 AND issued_by=$2 AND member_id=$3 RETURNING 1`,
+      [access.householdId, access.memberId, request.params.id],
+    );
+    if (!result.rows.length) throw apiError(404, "Invitation unavailable. Refresh members.");
+    return { cancelled: true };
   });
 
   app.get<{ Querystring: { revision?: string } }>("/household/snapshot", async (request) => {

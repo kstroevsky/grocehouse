@@ -3,6 +3,9 @@ import { ApiRequestError, requestResponseJson } from "../../api/request";
 import {
   clearMobileSession,
   installMobileSession,
+  forgetPendingJoin,
+  joinHousehold,
+  previewInvitation,
   loadMobileSession,
   revokeAndClearMobileSession,
 } from "../mobileSession";
@@ -168,4 +171,43 @@ test("offline opt-in cannot override server rejection, malformed responses or en
   jest.mocked(SecureStore.getItemAsync).mockResolvedValue(JSON.stringify({ ...boundedSession, apiBase: "https://other.test" }));
   await expect(loadMobileSession(true)).resolves.toBeNull();
   expect(requestResponseJson).toHaveBeenCalledTimes(3);
+});
+
+test("invitation preview never persists the code and lost acceptance recovers via online validation", async () => {
+  const invitation = "invite_" + "a".repeat(43);
+  const preview = { token: "b".repeat(43), householdName: "Home", memberName: "Pat" };
+  const request = jest.mocked(requestResponseJson);
+  request.mockResolvedValueOnce(preview);
+  expect(await previewInvitation(invitation)).toEqual(preview);
+  expect(request).toHaveBeenCalledWith("https://grocehouse.test/session/invitation", {
+    method: "POST", headers: { authorization: "Bearer " + invitation },
+  });
+  expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+  request.mockRejectedValueOnce(new TypeError("Network request failed"));
+  await expect(joinHousehold(preview)).rejects.toThrow("Network request failed");
+  const pending = jest.mocked(SecureStore.setItemAsync).mock.calls[0]![1];
+  expect(JSON.parse(pending)).toEqual({ joining: true, token: preview.token, apiBase: "https://grocehouse.test" });
+  expect(jest.mocked(SecureStore.setItemAsync).mock.invocationCallOrder[0]).toBeLessThan(request.mock.invocationCallOrder[1]!);
+  jest.mocked(SecureStore.getItemAsync).mockResolvedValue(pending);
+  request.mockRejectedValueOnce(new TypeError("Network request failed"));
+  await expect(loadMobileSession(true)).rejects.toThrow("Network request failed");
+  request.mockResolvedValueOnce({ householdId: "home", memberId: "pat" });
+  await expect(loadMobileSession()).resolves.toEqual({ token: preview.token, householdId: "home", memberId: "pat" });
+  expect(request.mock.calls.filter(([url]) => String(url).endsWith("/join"))).toHaveLength(1);
+});
+
+test("secure storage failure leaves the invitation unconsumed", async () => {
+  jest.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(new Error("locked"));
+  await expect(joinHousehold({ token: "c".repeat(43), householdName: "Home", memberName: "Pat" })).rejects.toThrow("locked");
+  expect(requestResponseJson).not.toHaveBeenCalled();
+});
+
+test("cancelling an interrupted join clears only the matching pending credential", async () => {
+  const preview = { token: "c".repeat(43), householdName: "Home", memberName: "Pat" };
+  const pending = { joining: true, token: preview.token, apiBase: "https://grocehouse.test" };
+  jest.mocked(SecureStore.getItemAsync).mockResolvedValue(JSON.stringify(pending));
+  await forgetPendingJoin({ ...preview, token: "d".repeat(43) });
+  expect(SecureStore.deleteItemAsync).not.toHaveBeenCalled();
+  await forgetPendingJoin(preview);
+  expect(SecureStore.deleteItemAsync).toHaveBeenCalledTimes(1);
 });

@@ -82,7 +82,7 @@ test("photo proposal provenance migration preserves previously reviewed overlap 
       'upgrade-proposal','upgrade-group','Pears',2,'piece','["upgrade-photo"]'::jsonb)`,
   );
 
-  assert.deepEqual(await runMigrations(db), ["031_stocktake_photo_proposal_provenance.sql", "032_printed_label_reviews.sql", "033_global_gtin_identity.sql"]);
+  assert.deepEqual(await runMigrations(db), ["031_stocktake_photo_proposal_provenance.sql", "032_printed_label_reviews.sql", "033_global_gtin_identity.sql", "034_household_invitations.sql", "035_household_owners.sql", "036_household_departures.sql"]);
   const found = await db.query<{
     overlap_group_id: string;
     counted_quantity: number | string;
@@ -203,6 +203,9 @@ test("historical household, receipt ledger, and shopping data survives the remai
     "031_stocktake_photo_proposal_provenance.sql",
     "032_printed_label_reviews.sql",
     "033_global_gtin_identity.sql",
+    "034_household_invitations.sql",
+    "035_household_owners.sql",
+    "036_household_departures.sql",
   ]);
 
   const receipt = await db.query<{ id: string; status: string }>(
@@ -287,7 +290,7 @@ for (const [engine, url] of [["PGlite", "pglite:"], ["PostgreSQL", postgresDatab
 
     // Simulate an explicit correction to a different packaging level, retaining both IDs.
     await db.exec("UPDATE products SET barcode='20000000000004' WHERE id='second'");
-    assert.deepEqual(await runMigrations(db), ["033_global_gtin_identity.sql"]);
+    assert.deepEqual(await runMigrations(db), ["033_global_gtin_identity.sql", "034_household_invitations.sql", "035_household_owners.sql", "036_household_departures.sql"]);
     await assert.rejects(db.exec("UPDATE products SET barcode='00-036000291452' WHERE id='second'"),
       /products_global_gtin_unique/);
     const codes = ["036000291452", "0036000291452", "00-036000291452", "20000000000004",

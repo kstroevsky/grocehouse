@@ -258,7 +258,7 @@ test("full transfer backup restores retained receipt bytes into a separate insta
   )) stagedStreamParts.push(part);
   assert.deepEqual(Buffer.concat(stagedStreamParts), Buffer.from(JSON.stringify(exported), "utf8"));
 
-  assert.equal(exported.formatVersion, 6);
+  assert.equal(exported.formatVersion, 7);
   assert.deepEqual(exported.pendingState, pendingState);
   assert.deepEqual(exported.pendingMedia.objects, pendingMedia);
   assert.equal(exported.media.content, "embedded_base64");

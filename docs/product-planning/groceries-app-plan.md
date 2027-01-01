@@ -143,13 +143,17 @@ The bundled Worker rehearsal now also exercises an unavailable PostgreSQL databa
 
 The [transaction pool rehearsal](roadmap-audit-2026-12-27.md#transaction-pooling) passed the Worker workflows with a restricted PostgreSQL login and session state cleared after each transaction. Keep direct migration credentials separate from the Worker login.
 
+Full database restores require [credential invalidation](../../README.md#invalidate-access-after-a-full-database-restore) before issuing fresh access. Both local recovery rehearsals check that a restored session and two invitations are invalidated while the owner and former membership are preserved.
+
+Fresh-server [identity recovery](../../README.md#recover-a-household-on-a-fresh-server) has local evidence on PGlite and PostgreSQL 18. The authenticated transfer restored the roster and receipt bytes, rejected the old session, copied no owner grants or invitations and inserted zero rows on replay. Physical transfer and the hosted runtime remain open.
+
 The independent pilot remains open. The [Worker configuration](../../apps/api/wrangler.jsonc) still has a placeholder Hyperdrive ID. Verify a real binding with query caching disabled, the intended compatibility date, both R2 buckets and the queue chain on the authorized HTTPS deployment. Then measure accumulated-history transfer capacity and memory and complete household acceptance. The [local rehearsal](../../README.md#local-worker-rehearsal) does not establish those results.
 
 ### Receipt evidence and operator access
 
 Purchase and price history show the intake method and available upload identity. Image selection reports JPEG conversion. For recognized HEIC files, **Keep both** preserves the original and a JPEG processing copy. Synthetic tests cover offline transfer, replay and restoration into a separate database. Real HEIC selection, conversion, metadata consent and cross-device restore still require phone checks. Other converted formats remain derivative-only. See [API and sync](../API_AND_SYNC.md).
 
-The [operator workflow](../../README.md#operator-managed-household-access) creates a household with its first member, enrolls additional members and revokes a member’s active sessions within that household. The app shows membership and available session expiry. Self-service invitations, leaving a household and administration roles remain product decisions. Revocation does not erase offline data.
+The [operator workflow](../../README.md#operator-managed-household-access) creates a household with its first member, enrolls additional members and revokes a member’s active sessions within that household. The app shows membership and available session expiry. An operator can issue or cancel a one-time invitation for an enrolled member. A recipient can review the household and member names and join from the app. The [designated owner](../../README.md#invite-a-new-household-member) can invite a new member from the app and cancel an outstanding invitation. Existing households require explicit owner assignment. Members can [review and revoke their own other sessions](../../README.md#sign-out-other-sessions) from a trusted phone. Shared tokens and loss of all trusted devices still require operator recovery. Authenticated members can [leave a household](../../README.md#leave-a-household-or-remove-a-member) and owners can remove other members. V7 preserves departures and historical attribution. Broader role management remains open. Revocation does not erase offline data.
 
 ### Technical research and decision records
 

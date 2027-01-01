@@ -11,6 +11,8 @@ import { fileURLToPath } from "node:url";
 import { startTransactionPool } from "./worker-transaction-pool.mjs";
 import { openDatabase } from "../apps/api/src/db/client.ts";
 import { runMigrations } from "../apps/api/src/db/migrationRunner.ts";
+import { setHouseholdOwner } from "../apps/api/src/household/memberAdmin.ts";
+import { issueInvitation } from "../apps/api/src/household/invitations.ts";
 import { issueHouseholdSession, revokeHouseholdSession } from "../apps/api/src/household/sessionAccess.ts";
 import { edekaReceipt } from "../packages/testing/src/receipts.ts";
 import { pngUploadBytes } from "../apps/api/src/testing/receiptImageFixtures.ts";
@@ -116,6 +118,50 @@ try {
   const identities = await Promise.all([first, outside, second].map(token => send("/session", { token })));
   assert.deepEqual(identities.map(item => item.memberId), ["member:legacy", "outside", "second"]);
 
+  const spare = await session("second");
+  const sessions = await send("/session/others", { token: second });
+  assert.equal(sessions.count, 1);
+  const endOthers = await runtime.dispatchFetch("https://localhost/session/others", {
+    method: "DELETE", headers: { authorization: "Bearer " + second, "if-match": `"${sessions.revision}"` },
+  });
+  assert.equal(endOthers.status, 200);
+  assert.deepEqual(await endOthers.json(), { revoked: 1 });
+  await send("/pantry", { token: spare, status: 401 });
+  assert.equal((await send("/session/others", { token: second })).count, 0);
+  console.log("PASS reviewed sign-out keeps the calling session active");
+
+  const invitation = await issueInvitation(db, { householdId: "household:legacy", memberId: "second" }, 1);
+  const invitePreview = await send("/session/invitation", { token: invitation.code, method: "POST" });
+  assert.equal(invitePreview.memberName, "Second");
+  await send("/pantry", { token: invitePreview.token, status: 401 });
+  const joinRequest = { token: invitePreview.token, method: "POST" };
+  await send("/session/join", joinRequest);
+  await send("/session/join", { ...joinRequest, status: 401 });
+  assert.equal((await send("/session", { token: invitePreview.token })).memberId, "second");
+  await send("/session", { token: invitePreview.token, method: "DELETE" });
+  await send("/session", { token: invitePreview.token, status: 401 });
+  console.log("PASS invitation preview, activation, single use and independent logout");
+
+  await setHouseholdOwner(db, { householdId: "household:legacy", memberId: "member:legacy" });
+  const invitePath = "/household/invitations";
+  const guest = { displayName: "Guest" };
+  await send(invitePath, { token: second, body: guest, status: 403 });
+  const withdrawn = await send(invitePath, { body: guest });
+  await send(invitePath + "/" + withdrawn.id, { method: "DELETE" });
+  await send("/session/invitation", { token: withdrawn.code, method: "POST", status: 401 });
+  const issued = await send(invitePath, { body: guest });
+  const claim = await send("/session/invitation", { token: issued.code, method: "POST" });
+  await send("/session/join", { token: claim.token, method: "POST" });
+  const roster = await send("/household/members", { token: claim.token });
+  assert.equal(roster.members.filter(m => m.memberId === issued.id && !m.owner).length, 1);
+  assert.ok(roster.members.every(m => !m.canInvite));
+  assert.equal((await send("/session", { token: claim.token })).memberId, issued.id);
+  await send("/household/members/" + encodeURIComponent(issued.id), { token: second, method: "DELETE", status: 403 });
+  await send("/household/members/" + encodeURIComponent(issued.id), { method: "DELETE" });
+  await send("/session", { token: claim.token, status: 401 });
+  assert.ok((await send("/household/members")).members.every(m => m.memberId !== issued.id));
+  console.log("PASS owner-only invitation, cancellation, enrollment and removal");
+
   async function upload() {
     const body = new FormData();
     body.append("metadata", JSON.stringify(nativeReceiptSubmission()));
@@ -204,7 +250,8 @@ try {
   assert.equal(archive.length, transfer.sizeBytes);
   assert.equal(createHash("sha256").update(archive).digest("hex"), transfer.sha256);
   const backup = JSON.parse(archive.toString("utf8"));
-  assert.equal(backup.formatVersion, 6);
+  assert.equal(backup.formatVersion, 7);
+  assert.deepEqual(backup.departedMemberIds, [issued.id]);
   assert.equal(backup.media.objects.length, 1);
   assert.deepEqual(Buffer.from(backup.media.objects[0].bytesBase64, "base64"), nativeReceiptBytes);
   assert.equal(backup.tables.purchases.length, 1);

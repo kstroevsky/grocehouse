@@ -35,6 +35,10 @@ tar -C "$source_media" -cf "$media_archive" .
 pnpm db:restore:pglite "$database_archive" "$target_db"
 tar -C "$target_media" -xf "$media_archive"
 DATABASE_URL="$target_url" pnpm --filter @groceries/api db:migrate
+run_rehearsal revoke-after-snapshot "$source_url" "$source_media" pglite
+run_rehearsal verify-restored-access "$target_url" "$target_media" pglite
+DATABASE_URL="$source_url" RECOVERY_DATABASE_URL="$target_url" pnpm db:recovery:access
+DATABASE_URL="$source_url" RECOVERY_DATABASE_URL="$target_url" pnpm db:recovery:access --invalidate
 run_rehearsal verify-current "$target_url" "$target_media" pglite
 
 tar -C "$missing_media" -xf "$media_archive"
