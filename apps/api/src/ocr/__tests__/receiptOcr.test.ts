@@ -36,6 +36,28 @@ function lineByText(draft: ReturnType<typeof buildReceiptDraftFromVisionResult>,
   return line;
 }
 
+test("Vision adapter validates provider observations against the shared OCR contract", () => {
+  assert.throws(() => buildReceiptDraftFromVisionResult({ observations: [] }, "draft:invalid-vision-result"));
+});
+
+test("Vision adapter rejects bounding boxes that extend beyond the tolerated image edge", () => {
+  assert.throws(
+    () => buildReceiptDraftFromVisionResult({
+      observations: [{
+        text: "Invalid bounds",
+        confidence: 1,
+        alternatives: [],
+        totalRecovery: false,
+        x: 0.1,
+        y: -0.02,
+        width: 0.2,
+        height: 0.03,
+      }],
+    }, "draft:invalid-vision-bounds"),
+    (error: unknown) => error instanceof Error && error.name === "ZodError",
+  );
+});
+
 const kauflandRoiTotal = {
   text: "56,66",
   confidence: 1,
@@ -146,55 +168,28 @@ test("invalid, conflicting and DST-ambiguous printed dates require manual review
   }
 });
 
-test("real E-Center Vision fixture reconciles and keeps the inferred amount reviewable", () => {
-  const draft = buildReceiptDraftFromVisionResult(visionFixture("vision-edeka.tsv"), "draft:edeka-vision");
-
-  assert.equal(draft.storeName, "E-CENTER PLÄRRER");
-  assert.equal(draft.printedTotal!.minor, 2015);
-  assert.equal(draft.lines.length, 11);
-  assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 2015);
-
-  assert.deepEqual(lineByText(draft, "MANGOS").explicitCount, 4);
-  assert.deepEqual(lineByText(draft, "TANTE F.PLUND: 2").explicitCount, 2);
-  assert.deepEqual(lineByText(draft, "COCA-COLA 6X1,25L/").packageQuantity, { value: 7.5, unit: "l" });
-  assert.equal(lineByText(draft, "App Preis / Rabatt").role, "discount");
-
-  const apples = lineByText(draft, "AEPFEL");
-  assert.equal(apples.paidAmount.minor, 100);
-  assert.equal(apples.confidence, 0.3);
-  assert.deepEqual(apples.priceBasis, { kind: "line", paid: { minor: 100, currency: "EUR" } });
-  assert.deepEqual(apples.sourceRegion, {
-    page: 0,
-    x: 0.2242,
-    y: 0.5581,
-    width: 0.0902,
-    height: 0.016,
-  });
-});
-
-test("incomplete single charge is inferred from a readable printed total and stays reviewable", () => {
-  const draft = buildReceiptDraftFromVisionResult(
-    visionFixture("vision-incomplete-single-line.tsv"),
-    "draft:incomplete-single-line",
+test("real E-Center OCR requires manual recovery when AEPFEL has only a cents fragment", () => {
+  const fixture = visionFixture("vision-edeka.tsv");
+  assert.ok(fixture.observations.some((observation) => observation.text === "AEPFEL"));
+  assert.ok(fixture.observations.some((observation) => observation.text === ",00"));
+  assert.throws(
+    () => buildReceiptDraftFromVisionResult(fixture, "draft:edeka-vision"),
+    /OCR could not determine the amount for AEPFEL/,
   );
-
-  assert.equal(draft.storeName, "E-CENTER PLÄRRER");
-  assert.equal(draft.printedTotal!.minor, 500);
-  assert.equal(draft.lines.length, 2);
-  assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 500);
-
-  const milk = lineByText(draft, "MILCH");
-  assert.equal(milk.paidAmount.minor, 200);
-  assert.equal(milk.confidence, 0.95);
-
-  const bread = lineByText(draft, "BROT");
-  assert.equal(bread.paidAmount.minor, 300);
-  assert.equal(bread.confidence, 0.3);
-  assert.deepEqual(bread.priceBasis, { kind: "line", paid: { minor: 300, currency: "EUR" } });
 });
 
-test("camera-framed incomplete receipt tolerates translated columns and perspective skew", () => {
-  const draft = buildReceiptDraftFromVisionResult({
+test("missing item charge is not inferred from a readable printed total", () => {
+  assert.throws(
+    () => buildReceiptDraftFromVisionResult(
+      visionFixture("vision-incomplete-single-line.tsv"),
+      "draft:incomplete-single-line",
+    ),
+    /OCR could not determine the amount for BROT/,
+  );
+});
+
+test("camera-framed incomplete receipt cannot invent the missing price", () => {
+  assert.throws(() => buildReceiptDraftFromVisionResult({
     observations: [
       { text: "E-CENTER PLÄRRER", alternatives: [], confidence: 1, x: 0.682, y: 0.8203, width: 0.2, height: 0.04 },
       { text: "EUR", alternatives: [], confidence: 1, x: 0.6525, y: 0.8089, width: 0.0585, height: 0.0317 },
@@ -205,13 +200,7 @@ test("camera-framed incomplete receipt tolerates translated columns and perspect
       { text: "SUMME", alternatives: [], confidence: 1, x: 0.5404, y: 0.5643, width: 0.0952, height: 0.0405 },
       { text: "5,00", alternatives: [], confidence: 1, x: 0.7583, y: 0.5188, width: 0.0588, height: 0.0268 },
     ],
-  }, "draft:camera-framed-incomplete");
-
-  assert.equal(draft.printedTotal!.minor, 500);
-  assert.equal(draft.lines.length, 2);
-  assert.equal(lineByText(draft, "MILCH").paidAmount.minor, 200);
-  assert.equal(lineByText(draft, "BROT").paidAmount.minor, 300);
-  assert.equal(lineByText(draft, "BROT").confidence, 0.3);
+  }, "draft:camera-framed-incomplete"), /OCR could not determine the amount for BROT/);
 });
 
 test("readable item charges remain reviewable when the printed total amount is missing", () => {
@@ -480,4 +469,37 @@ test("low-confidence Kaufland total-label OCR miss keeps readable lines reviewab
   assert.equal(draft.printedTotal, null);
   assert.equal(draft.lines.length, 37);
   assert.equal(draft.lines.reduce((sum, line) => sum + line.paidAmount.minor, 0), 5666);
+});
+
+// Freeze monetary and quantity pairing against independently annotated receipts.
+// Known Vision text substitutions are explicitly accounted for, so improvements
+// to the OCR source do not create a false regression.
+test("development Vision corpus keeps prices, roles and quantities on their annotated rows", () => {
+  const manifest = JSON.parse(readFileSync(resolve(here, "../../../../../packages/testing/fixtures/p2-corpus.manifest.json"), "utf8")) as {
+    receipts: Array<{ extractionGroundTruth: { printedTotalMinor: number; lines: Array<{
+      rawText: string; role: string; paidAmountMinor: number;
+      explicitCount?: number; acquisitionQuantity?: unknown; packageQuantity?: unknown;
+    }> } }>;
+  };
+  for (const [fixtureName, receiptIndex, allowedTextDifferences] of [
+    ["vision-kaufland.tsv", 0, [11, 25, 26, 30]],
+    ["vision-kaufland-september-20260929.tsv", 2, [3, 11, 17]],
+  ] as const) {
+    const truth = manifest.receipts[receiptIndex]!.extractionGroundTruth;
+    const draft = buildReceiptDraftFromVisionResult(visionFixture(fixtureName), `draft:corpus-${receiptIndex}`);
+    assert.equal(draft.lines.length, truth.lines.length, fixtureName);
+    for (const [index, expected] of truth.lines.entries()) {
+      const actual = draft.lines[index]!;
+      assert.equal(actual.role, expected.role, `${fixtureName} line ${index + 1} role`);
+      assert.equal(actual.paidAmount.minor, expected.paidAmountMinor, `${fixtureName} line ${index + 1} amount`);
+      assert.deepEqual(actual.acquisitionQuantity, expected.acquisitionQuantity, `${fixtureName} line ${index + 1} acquired quantity`);
+      assert.deepEqual(actual.packageQuantity, expected.packageQuantity, `${fixtureName} line ${index + 1} package quantity`);
+      assert.equal(actual.explicitCount, expected.explicitCount, `${fixtureName} line ${index + 1} count`);
+      if (actual.rawText !== expected.rawText) {
+        assert.ok((allowedTextDifferences as readonly number[]).includes(index + 1), `${fixtureName} line ${index + 1} new text discrepancy`);
+      }
+    }
+    if (receiptIndex === 0) assert.equal(draft.printedTotal?.minor, truth.printedTotalMinor);
+    else assert.equal(draft.printedTotal, null, "September total remains unreadable without its separate ROI capture");
+  }
 });

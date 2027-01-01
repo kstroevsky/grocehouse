@@ -57,12 +57,51 @@ function createReader(archive: Buffer, chunkSize = 997): HouseholdTransferImport
   };
 }
 
+test("export route forwards the incoming abort signal to archive and transfer storage", async () => {
+  const controller = new AbortController();
+  const reason = new Error("export request disconnected");
+  let observedSignal: AbortSignal | undefined;
+  const transferStore = {
+    async createExport(_householdId: string, archive: AsyncIterable<Buffer>, signal?: AbortSignal) {
+      observedSignal = signal;
+      controller.abort(reason);
+      await assert.rejects(archive[Symbol.asyncIterator]().next(), (error: unknown) => error === reason);
+      throw reason;
+    },
+  } as unknown as HouseholdTransferStore;
+  const app = Fastify({ logger: false });
+  app.addHook("onRequest", async (request) => {
+    Object.defineProperty(request, "signal", { value: controller.signal });
+  });
+  registerHouseholdTransferRoutes(app, {
+    db: {} as Database,
+    recheckAccess: async () => assert.fail("Unexpected import transaction"),
+    accessFor: () => access,
+    apiError: (statusCode, message) => Object.assign(new Error(message), { statusCode }),
+    receiptMediaStore: {} as ReceiptMediaStore,
+    transferStore,
+  });
+  try {
+    const response = await app.inject({
+      method: "POST",
+      url: "/household/transfer/exports",
+      payload: {},
+    });
+    assert.equal(response.statusCode, 500);
+    assert.match(response.body, /export request disconnected/);
+    assert.equal(observedSignal, controller.signal);
+  } finally {
+    await app.close();
+  }
+});
+
 test("export input status resumes uploaded chunks and isolates the input from other members and imports", async () => {
   const root = await mkdtemp(join(tmpdir(), "export-input-status-"));
   const app = Fastify({ logger: false });
   let requestAccess = access;
   registerHouseholdTransferRoutes(app, {
     db: {} as Database,
+    recheckAccess: async () => assert.fail("Unexpected import transaction"),
     accessFor: () => requestAccess,
     apiError: (statusCode, message) => Object.assign(new Error(message), { statusCode }),
     receiptMediaStore: {} as ReceiptMediaStore,
@@ -127,6 +166,7 @@ test("pending media download validates member ownership, descriptor range and st
   const archive = Buffer.from(JSON.stringify({
     kind: HOUSEHOLD_BACKUP_KIND,
     formatVersion: HOUSEHOLD_TRANSFER_FORMAT_VERSION,
+    departedMemberIds: [],
     exportedAt: "2026-12-07T00:00:00.000Z",
     householdId: access.householdId,
     media: { content: HOUSEHOLD_TRANSFER_MEDIA_CONTENT, objects: [] },
@@ -151,6 +191,7 @@ test("pending media download validates member ownership, descriptor range and st
   assert.equal(archive.subarray(start, end).toString("ascii"), encoded);
   let requestAccess = access;
   let corruptMediaRange = false;
+  let revoked = false;
   const transferStore = {
     async openImport(householdId: string, sessionId: string) {
       assert.equal(householdId, access.householdId);
@@ -173,6 +214,10 @@ test("pending media download validates member ownership, descriptor range and st
 
   registerHouseholdTransferRoutes(app, {
     db: {} as Database,
+    recheckAccess: async (_request, tx) => {
+      assert.equal(tx, undefined);
+      if (revoked) throw Object.assign(new Error("Revoked"), { statusCode: 401 });
+    },
     accessFor: () => requestAccess,
     apiError: (statusCode, message) => Object.assign(new Error(message), { statusCode }),
     receiptMediaStore: {} as ReceiptMediaStore,
@@ -189,6 +234,15 @@ test("pending media download validates member ownership, descriptor range and st
     assert.equal(response.headers["content-type"], "application/octet-stream");
     assert.equal(response.headers["cache-control"], "no-store");
     assert.deepEqual(response.rawPayload, media);
+
+    revoked = true;
+    const denied = await app.inject({
+      method: "GET",
+      url: `/household/transfer/imports/import-session/pending-media/${operationId}?start=${start}&end=${end}&sizeBytes=${media.length}&sha256=${sha256}`,
+    });
+    assert.equal(denied.statusCode, 401);
+    assert.deepEqual(denied.json().message, "Revoked");
+    revoked = false;
 
     const mismatchedRange = await app.inject({
       method: "GET",
@@ -254,6 +308,7 @@ test("transfer routes return 413 for JSON budget overflow before creating export
         throw new Error("An oversized import must not reach the database");
       },
     } as unknown as Database,
+    recheckAccess: async () => assert.fail("Unexpected import transaction"),
     accessFor: () => access,
     apiError: (statusCode, message) => Object.assign(new Error(message), { statusCode }),
     receiptMediaStore: {} as ReceiptMediaStore,

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { StatusBar } from "expo-status-bar";
 import { SectionList, Text, TextInput, View } from "react-native";
 import type {
@@ -21,11 +21,34 @@ import type {
 import { fetchPurchaseDetail } from "../api";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
-import { euro, paidPriceChangeLabels, paidUnitPriceLabel, priceBasisLabel, quantity } from "../ui/displayFormatting";
+import { euro, paidPriceComparisons, paidUnitPriceLabel, priceBasisLabel, quantity } from "../ui/displayFormatting";
+import { purchaseTotalCheck, priceSourceCheck } from "../ui/historyChecks";
 import { StatisticsOverview } from "../statistics/statisticsOverview";
 
 type HistoryItem = PurchaseItem | PriceHistoryItem | MovementItem;
 type MovementCategory = "all" | "use" | "discard" | "other";
+
+function ReceiptEvidence({ detail }: { detail: PurchaseDetail }) {
+  const evidence = detail.receiptEvidence;
+  if (!evidence) return null;
+  if (evidence.method === "manual") return <Text style={styles.note}>Entered manually without a receipt photo</Text>;
+  const label = evidence.method === "manual-recovery" ? "Entered manually after photo recovery"
+    : evidence.method === "android" ? "Scanned on Android" : "Receipt photo";
+  const upload = evidence.upload;
+  return (
+    <View>
+      <Text style={styles.note}>{label}</Text>
+      {upload ? (
+        <Text selectable style={styles.note}>
+          Uploaded {upload.contentType === "image/png" ? "PNG" : "JPEG"} · {upload.sizeBytes} bytes · SHA-256 {upload.sha256.slice(0, 12)}…
+        </Text>
+      ) : <Text style={styles.note}>Upload details unavailable</Text>}
+      {evidence.original ? (
+        <Text selectable style={styles.note}>HEIC original · {evidence.original.sizeBytes} bytes · SHA-256 {evidence.original.sha256.slice(0, 12)}…</Text>
+      ) : <Text style={styles.note}>The uploaded image may be a converted copy.</Text>}
+    </View>
+  );
+}
 
 function movementCategory(kind: string): Exclude<MovementCategory, "all"> {
   if (kind === "consume" || kind === "prepared_input") return "use";
@@ -237,7 +260,11 @@ function renderHistoryItem(
             {expandedDetail && !options.purchaseDetailLoading && !options.purchaseDetailError ? (
               expandedDetail.lines.length === 0
                 ? <Text style={styles.note}>No confirmed lines recorded.</Text>
-                : expandedDetail.lines.map(renderConfirmedPurchaseLine)
+                : <>
+                    <ReceiptEvidence detail={expandedDetail} />
+                    <Text style={styles.note}>{purchaseTotalCheck(expandedDetail)}</Text>
+                    {expandedDetail.lines.map(renderConfirmedPurchaseLine)}
+                  </>
             ) : null}
           </View>
         ) : null}
@@ -279,7 +306,11 @@ function renderHistoryItem(
             {sourceDetail && !options.purchaseDetailLoading && !options.purchaseDetailError ? (
               <View>
                 <Text style={styles.note}>Source purchase · {sourceDetail.purchase.storeName} · {movementOccurredAtLabel(sourceDetail.purchase.purchasedAt) ?? sourceDetail.purchase.purchasedAt} · {euro(sourceDetail.purchase.printedTotalMinor)} total</Text>
-                {sourceLine ? renderConfirmedPurchaseLine(sourceLine) : <Text style={styles.error}>Confirmed source line unavailable.</Text>}
+                <ReceiptEvidence detail={sourceDetail} />
+                {sourceLine ? <>
+                  <Text style={styles.note}>{priceSourceCheck(item, sourceDetail, sourceLine)}</Text>
+                  {renderConfirmedPurchaseLine(sourceLine)}
+                </> : <Text style={styles.error}>Confirmed source line unavailable.</Text>}
               </View>
             ) : null}
           </View>
@@ -389,6 +420,8 @@ export function HistoryScreen(props: {
     return () => { active = false; };
   }, [selectedPurchaseId, purchaseDetailAttempt, props.purchaseSnapshotGeneration]);
   const [priceSearch, setPriceSearch] = useState("");
+  const [increasesOnly, setIncreasesOnly] = useState(false);
+  const { labels: previousPriceLabels, increases } = useMemo(() => paidPriceComparisons(props.prices), [props.prices]);
   const [movementSearch, setMovementSearch] = useState("");
   const [selectedMovementCategory, setSelectedMovementCategory] = useState<MovementCategory>("all");
   const normalizedPurchaseSearch = purchaseSearch.trim().toLocaleLowerCase("de-DE");
@@ -397,9 +430,10 @@ export function HistoryScreen(props: {
       .some((value) => value.toLocaleLowerCase("de-DE").includes(normalizedPurchaseSearch)))
     : props.purchases;
   const normalizedPriceSearch = priceSearch.trim().toLocaleLowerCase("de-DE");
-  const visiblePrices = normalizedPriceSearch
-    ? props.prices.filter((item) => [item.displayName, item.storeName, item.rawText]
-      .some((value) => value.toLocaleLowerCase("de-DE").includes(normalizedPriceSearch)))
+  const visiblePrices = normalizedPriceSearch || increasesOnly
+    ? props.prices.filter(item => (!increasesOnly || increases.has(item.id))
+      && (!normalizedPriceSearch || [item.displayName, item.storeName, item.rawText]
+        .some(value => value.toLocaleLowerCase("de-DE").includes(normalizedPriceSearch))))
     : props.prices;
   const personalMeals = props.statistics?.meals.members
     .find((member) => member.memberId === props.currentMemberId)?.quantities ?? [];
@@ -415,7 +449,6 @@ export function HistoryScreen(props: {
     (selectedMovementCategory === "all" || movementCategory(movement.kind) === selectedMovementCategory)
     && (!normalizedMovementSearch || [movement.displayName, movement.kind, movement.reason ?? "", movement.fromLocation ?? "", movement.toLocation ?? ""]
       .some((value) => value.toLocaleLowerCase("de-DE").includes(normalizedMovementSearch))));
-  const previousPriceLabels = paidPriceChangeLabels(props.prices);
   const sections = props.statisticsOnly ? [] : props.lotFocus
     ? [{ title: "Movements", data: lotMovements as HistoryItem[] }]
     : [
@@ -487,7 +520,17 @@ export function HistoryScreen(props: {
                 />
                 <Text style={styles.note}>{visiblePrices.length} of {props.prices.length} loaded paid prices shown. {props.prices.length > 200 ? "Older prices may remain unloaded." : "Older prices may be outside the latest 200."}</Text>
                 {priceSearch.length > 0 ? <Button label="Clear price search" secondary onPress={() => setPriceSearch("")} /> : null}
-                {normalizedPriceSearch && visiblePrices.length === 0 ? <Text style={styles.empty}>No loaded paid prices match this search.</Text> : null}
+                {props.prices.length > 0 || increasesOnly ? (
+                  <Button label={increasesOnly ? "Show all paid prices" : "Show unit price increases"}
+                    secondary onPress={() => setIncreasesOnly(!increasesOnly)} />
+                ) : null}
+                {increasesOnly ? (
+                  <Text style={styles.note}>Compares the same product, store name and unit across loaded receipts. Conflicting prices at the same time and zero baselines are excluded.</Text>
+                ) : null}
+                {increasesOnly && !visiblePrices.length && !props.initialPricesLoading ? (
+                  <Text style={styles.empty}>No matching unit price increases in loaded receipts.</Text>
+                ) : null}
+                {!increasesOnly && normalizedPriceSearch && visiblePrices.length === 0 ? <Text style={styles.empty}>No loaded paid prices match this search.</Text> : null}
                 {props.initialPricesLoading ? <Text style={styles.note}>Refreshing paid price history…</Text> : null}
                 {props.initialPricesError ? (
                   <View style={{ gap: 6 }}>

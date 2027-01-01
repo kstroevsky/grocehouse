@@ -17,7 +17,7 @@ docker run --rm -d \
   -e POSTGRES_PASSWORD=groceries \
   -e POSTGRES_DB=postgres \
   -p 127.0.0.1::5432 \
-  postgres:17-alpine >/dev/null
+  postgres:18-alpine >/dev/null
 
 ready=0
 for _ in {1..30}; do
@@ -35,6 +35,16 @@ if [[ "$ready" != "1" ]]; then
   docker logs "$container_name" >&2
   exit 1
 fi
+
+server_version="$(docker exec \
+  -e PGPASSWORD=groceries \
+  "$container_name" \
+  psql -h 127.0.0.1 -U groceries -d postgres -v ON_ERROR_STOP=1 -Atqc 'SHOW server_version')"
+if [[ "${server_version%%.*}" != "18" ]]; then
+  printf 'Expected PostgreSQL 18 for the recovery rehearsal, found %s.\n' "$server_version" >&2
+  exit 1
+fi
+printf 'Recovery rehearsal database is PostgreSQL %s.\n' "$server_version"
 
 port_binding="$(docker port "$container_name" 5432/tcp | head -n 1)"
 host_port="${port_binding##*:}"
@@ -81,6 +91,10 @@ tar -C "$current_source_media" -cf "$current_media_archive" .
 
 docker exec -i "$container_name" pg_restore -U groceries -d current_target --exit-on-error < "$current_archive"
 tar -C "$current_target_media" -xf "$current_media_archive"
+run_rehearsal revoke-after-snapshot "$current_source_url" "$current_source_media"
+run_rehearsal verify-restored-access "$current_target_url" "$current_target_media"
+DATABASE_URL="$current_source_url" RECOVERY_DATABASE_URL="$current_target_url" pnpm db:recovery:access
+DATABASE_URL="$current_source_url" RECOVERY_DATABASE_URL="$current_target_url" pnpm db:recovery:access --invalidate
 run_rehearsal verify-current "$current_target_url" "$current_target_media"
 
 tar -C "$current_missing_media" -xf "$current_media_archive"

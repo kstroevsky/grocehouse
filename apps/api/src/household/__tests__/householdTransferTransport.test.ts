@@ -1,9 +1,16 @@
+import { exportHouseholdTransferBackup } from "../householdTransferBackup.js";
+import { prepareHouseholdRestore } from "../prepareRestore.js";
+import { issueHouseholdSession, revokeHouseholdSession } from "../sessionAccess.js";
+import { issueInvitation } from "../invitations.js";
+import { registerHouseholdMember, setHouseholdOwner } from "../memberAdmin.js";
+import { loadOpenStocktake } from "../../inventory/stocktakeRead.js";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import type { ShoppingCommand } from "@groceries/contracts";
 import { canonicalJson } from "../../canonicalJson.js";
 import type { Database } from "../../db/client.js";
 import { createLocalReceiptMediaStore, type ReceiptMediaStore } from "../../receipts/receiptMediaStore.js";
@@ -139,7 +146,7 @@ async function readExportArchive(
 async function stageImportArchive(
   app: Awaited<ReturnType<typeof createTestServer>>["app"],
   archive: Buffer,
-  requestHeaders = headers(),
+  requestHeaders: Record<string, string> = headers(),
 ): Promise<ImportStatus> {
   const created = await app.inject({
     method: "POST",
@@ -162,6 +169,87 @@ async function stageImportArchive(
   }
   return transfer;
 }
+
+test("revoking a session during export storage withholds the descriptor and downloaded bytes", async t => {
+  const root = await mkdtemp(join(tmpdir(), "grocehouse-revoked-export-"));
+  const store = createLocalHouseholdTransferStore(root);
+  const databaseUrl = process.env.GROCERIES_HOUSEHOLD_POSTGRES_URL;
+  const { app, db } = await createTestServer({
+    databaseUrl, resetDatabase: Boolean(databaseUrl),
+    routeDependencies: { requireAuthenticatedSession: true, allowLegacyAccess: false, householdTransferStore: store },
+  });
+  t.after(async () => { await app.close(); await rm(root, { recursive: true, force: true }); });
+  await seedAccess(db);
+  const issue = async () => (await issueHouseholdSession(db, { householdId, memberId }, new Date(Date.now() + 60000))).token;
+  const first = await issue();
+  const second = await issue();
+  const survivor = await issue();
+  const create = store.createExport;
+  const read = store.readExportChunk;
+  let sessionId = "";
+  store.createExport = async (...args) => {
+    const transfer = await create(...args);
+    sessionId = transfer.sessionId;
+    await revokeHouseholdSession(db, first);
+    return transfer;
+  };
+  store.readExportChunk = async (...args) => {
+    const chunk = await read(...args);
+    await revokeHouseholdSession(db, second);
+    return chunk;
+  };
+  const response = await app.inject({
+    method: "POST", url: "/household/transfer/exports", headers: { authorization: "Bearer " + first },
+    payload: { pendingOperations: [] },
+  });
+  assert.ok(sessionId);
+  const download = (token: string) => app.inject({
+    method: "GET", url: `/household/transfer/exports/${sessionId}/chunks/0`,
+    headers: { authorization: "Bearer " + token },
+  });
+  const denied = await download(second);
+  assert.equal(denied.statusCode, 401);
+  assert.equal(denied.json().chunk, undefined);
+  assert.equal(response.statusCode, 401);
+  assert.equal(response.json().transfer, undefined);
+  assert.ok((await download(survivor)).json().chunk.bytesBase64);
+
+  const third = await issue();
+  const status = store.exportStatus;
+  store.exportStatus = async (...args) => {
+    const result = await status(...args);
+    await revokeHouseholdSession(db, third);
+    return result;
+  };
+  const lookup = await app.inject({
+    method: "GET", url: `/household/transfer/exports/${sessionId}`, headers: { authorization: "Bearer " + third },
+  });
+  assert.equal(lookup.statusCode, 401);
+  assert.equal(lookup.json().transfer, undefined);
+
+  const input = Buffer.from(JSON.stringify({ pendingOperations: [], pendingMedia: { objects: [] } }));
+  const fourth = await issue();
+  const auth = { authorization: "Bearer " + fourth };
+  const base = "/household/transfer/export-inputs";
+  const created = await app.inject({ method: "POST", url: base, headers: auth,
+    payload: { sizeBytes: input.length, sha256: sha256(input) } });
+  const path = base + "/" + created.json().transfer.sessionId;
+  const uploaded = await app.inject({ method: "PUT", url: path + "/chunks/0", headers: auth,
+    payload: { bytesBase64: input.toString("base64") } });
+  assert.equal(uploaded.statusCode, 200);
+  const finalize = store.finalizeExportInput;
+  store.finalizeExportInput = async (...args) => {
+    const result = await finalize(...args);
+    await revokeHouseholdSession(db, fourth);
+    return result;
+  };
+  const finish = (token: string) => app.inject({ method: "POST", url: path + "/finalize",
+    headers: { authorization: "Bearer " + token } });
+  const blocked = await finish(fourth);
+  assert.equal(blocked.statusCode, 401);
+  assert.equal(blocked.json().transfer, undefined);
+  assert.equal((await finish(survivor)).statusCode, 200);
+});
 
 test("staged transfer moves an archive above 4 MiB across restart and replays safely", async (context) => {
   const sourceMediaRoot = await mkdtemp(join(tmpdir(), "groceries-transport-source-media-"));
@@ -775,6 +863,10 @@ test("transfer finalize keeps v2 and v3 archives compatible without pending mobi
 
   for (const formatVersion of [2, 3] as const) {
     const legacy = structuredClone(current);
+    for (const section of [legacy.tables, legacy.recordCounts]) {
+      delete section.stocktake_found_items;
+      delete section.stocktake_photo_proposals;
+    }
     legacy.formatVersion = formatVersion;
     delete legacy.pendingState;
     if (formatVersion === 2) {
@@ -1195,4 +1287,497 @@ test("shopping archive preserves partial compound commands for independent repla
   for (const table of ["stock_lots", "stock_movements", "purchases", "price_observations"]) {
     assert.deepEqual((await target.db.query(`SELECT * FROM ${table}`)).rows, []);
   }
+});
+
+async function shoppingArchiveHarness(context: TestContext) {
+  const sourceRoot = await mkdtemp(join(tmpdir(), "groceries-shopping-v5-source-"));
+  const targetRoot = await mkdtemp(join(tmpdir(), "groceries-shopping-v5-target-"));
+  const source = await createTestServer({ routeDependencies: { householdTransferStore: createLocalHouseholdTransferStore(sourceRoot) } });
+  const target = await createTestServer({ routeDependencies: { householdTransferStore: createLocalHouseholdTransferStore(targetRoot) } });
+  context.after(async () => {
+    await source.app.close();
+    await target.app.close();
+    await Promise.all([
+      rm(sourceRoot, { recursive: true, force: true }),
+      rm(targetRoot, { recursive: true, force: true }),
+    ]);
+  });
+  await seedAccess(source.db);
+  await seedAccess(target.db);
+
+  async function transfer(command: ShoppingCommand) {
+    const payloadJson = canonicalJson(command);
+    const pending = {
+      operationId: command.request.operationId,
+      kind: "shopping_command",
+      payloadJson,
+      payloadHash: pendingPayloadDigest(payloadJson),
+      eventAt: command.request.eventAt!,
+      state: "pending",
+      attempts: 2,
+      lastError: "Lost connection after sending Shopping request",
+      createdAt: seededAt,
+    };
+    const exported = await source.app.inject({
+      method: "POST", url: "/household/transfer/exports", headers: headers(),
+      payload: { pendingOperations: [pending] },
+    });
+    assert.equal(exported.statusCode, 200, exported.body);
+    const archive = await readExportArchive(source.app, exported.json<{ transfer: HouseholdTransferSessionDescriptor }>().transfer);
+    const staged = await stageImportArchive(target.app, archive);
+    const finalized = await target.app.inject({
+      method: "POST", url: `/household/transfer/imports/${staged.sessionId}/finalize`, headers: headers(),
+    });
+    assert.equal(finalized.statusCode, 200, finalized.body);
+    assert.deepEqual(finalized.json().result.pendingState, {
+      content: "mobile_outbox_v1", memberId, operations: [pending],
+    });
+    assert.deepEqual(JSON.parse(pending.payloadJson), command);
+    return pending;
+  }
+
+  return { source, target, transfer };
+}
+
+async function shoppingInventorySnapshot(db: Database) {
+  return Promise.all(["stock_lots", "stock_movements", "purchases", "price_observations"].map(
+    async (table) => (await db.query(`SELECT * FROM ${table} ORDER BY id`)).rows,
+  ));
+}
+
+async function replayShoppingTwice(
+  target: Awaited<ReturnType<typeof createTestServer>>,
+  method: "POST" | "PATCH" | "DELETE",
+  url: string,
+  request: ShoppingCommand["request"],
+) {
+  const replay = () => target.app.inject({ method, url, headers: headers(), payload: request });
+  const first = await replay();
+  assert.equal(first.statusCode, 200, first.body);
+  const repeated = await replay();
+  assert.equal(repeated.statusCode, 200, repeated.body);
+  assert.deepEqual(repeated.json().result, first.json().result);
+  return first.json().result;
+}
+
+async function assertTransferredShoppingLedger(db: Database, command: ShoppingCommand, derived = false) {
+  const ids = derived
+    ? [command.request.operationId, `${command.request.operationId}:refresh`]
+    : [command.request.operationId];
+  const rows = await db.query<{ client_operation_id: string; event_at: string }>(
+    "SELECT client_operation_id, original_event_at::text AS event_at FROM operation_intents WHERE household_id=$1 AND client_operation_id=ANY($2) ORDER BY client_operation_id",
+    [householdId, ids],
+  );
+  assert.deepEqual(rows.rows.map((row) => row.client_operation_id), ids.sort());
+  for (const row of rows.rows) assert.equal(new Date(row.event_at).toISOString(), command.request.eventAt);
+}
+
+test("Shopping archive replays recipe ingredients with servings and overrides", async (context) => {
+  const { source, target, transfer } = await shoppingArchiveHarness(context);
+  const productId = "product:shopping-v5-recipe-milk";
+  const recipeId = "recipe:shopping-v5-milk";
+  await source.db.query("INSERT INTO products(id,kind,display_name,owner_household_id) VALUES($1,'generic','Milk',NULL)", [productId]);
+  const recipeUrl = `/recipes/${encodeURIComponent(recipeId)}/versions/1`;
+  const saved = await source.app.inject({ method: "PUT", url: recipeUrl, headers: headers(), payload: {
+    name: "Milk porridge", servings: 1,
+    ingredients: [{ id: "milk", kind: "product", productId, quantity: { value: 1, unit: "piece" } }],
+  } });
+  assert.equal(saved.statusCode, 200, saved.body);
+  const command: ShoppingCommand = {
+    action: "recipe", recipeId, recipeVersion: 1,
+    request: { operationId: "shopping-v5-recipe-transfer", eventAt: "2026-11-26T02:05:00.000Z", servings: 2,
+      overrides: [{ ingredientPath: ["milk"], quantity: { value: 3, unit: "piece" } }],
+    },
+  };
+  await transfer(command);
+  const importedRecipe = await target.app.inject({ method: "GET", url: recipeUrl, headers: headers() });
+  assert.equal(importedRecipe.statusCode, 200, importedRecipe.body);
+  const before = await shoppingInventorySnapshot(target.db);
+  const result = await replayShoppingTwice(target, "POST", `${recipeUrl}/shopping-intents`, command.request) as {
+    intents: Array<{ productId: string; quantity: unknown; origin: { kind: string; contributions: Array<Record<string, unknown>> } }>;
+  };
+  assert.equal(result.intents.length, 1);
+  assert.equal(result.intents[0]?.productId, productId);
+  assert.deepEqual(result.intents[0]?.quantity, { value: 3, unit: "piece" });
+  assert.equal(result.intents[0]?.origin.kind, "recipe");
+  assert.equal(result.intents[0]?.origin.contributions.length, 1);
+  assert.ok(JSON.stringify(result.intents[0]?.origin.contributions).includes(recipeId));
+  assert.deepEqual((await target.app.inject({ method: "GET", url: "/shopping/intents", headers: headers() })).json().intents, result.intents);
+  await assertTransferredShoppingLedger(target.db, command);
+  assert.deepEqual(await shoppingInventorySnapshot(target.db), before);
+});
+
+test("Shopping archive replays a replacement linked to real depletion", async (context) => {
+  const { source, target, transfer } = await shoppingArchiveHarness(context);
+  const productId = "product:shopping-v5-eggs";
+  const lotId = "lot:shopping-v5-eggs";
+  await source.db.query("INSERT INTO products(id,kind,display_name,owner_household_id) VALUES($1,'generic','Eggs',NULL)", [productId]);
+  await source.db.query(
+    "INSERT INTO stock_lots(id,household_id,product_id,acquired_quantity,remaining_quantity,normalized_unit) VALUES($1,$2,$3,6,6,'piece')",
+    [lotId, householdId, productId],
+  );
+  const consumed = await source.app.inject({ method: "POST", url: `/lots/${encodeURIComponent(lotId)}/action`, headers: headers(), payload: {
+    operationId: "shopping-v5-stock-consumption", eventAt: "2026-11-26T02:00:00.000Z",
+    kind: "consume", expectedRemaining: 6, quantity: 2, unit: "piece",
+  } });
+  assert.equal(consumed.statusCode, 200, consumed.body);
+  const movementId = consumed.json<{ result: { movementId: string } }>().result.movementId;
+  const command: ShoppingCommand = {
+    action: "depletion", movementId,
+    request: { operationId: "shopping-v5-depletion-transfer", eventAt: "2026-11-26T02:06:00.000Z" },
+  };
+  await transfer(command);
+  const before = await shoppingInventorySnapshot(target.db);
+  assert.equal(before[0]?.length, 1);
+  assert.equal(before[1]?.length, 1);
+  const result = await replayShoppingTwice(target, "POST", `/movements/${encodeURIComponent(movementId)}/shopping-intent`, command.request) as {
+    intents: Array<{ productId: string; quantity: unknown; sourceMovementId: string; origin: { kind: string } }>;
+  };
+  assert.equal(result.intents.length, 1);
+  assert.equal(result.intents[0]?.productId, productId);
+  assert.deepEqual(result.intents[0]?.quantity, { value: 2, unit: "piece" });
+  assert.equal(result.intents[0]?.sourceMovementId, movementId);
+  assert.equal(result.intents[0]?.origin.kind, "depletion_event");
+  await assertTransferredShoppingLedger(target.db, command);
+  assert.deepEqual(await shoppingInventorySnapshot(target.db), before);
+});
+
+test("Shopping archive replays resolution of an existing intent", async (context) => {
+  const { source, target, transfer } = await shoppingArchiveHarness(context);
+  const productId = "product:shopping-v5-resolve";
+  await source.db.query("INSERT INTO products(id,kind,display_name,owner_household_id) VALUES($1,'generic','Bread',NULL)", [productId]);
+  const created = await source.app.inject({ method: "POST", url: "/shopping/intents", headers: headers(), payload: {
+    operationId: "shopping-v5-resolve-seed", productId, eventAt: "2026-11-26T02:00:00.000Z",
+  } });
+  assert.equal(created.statusCode, 200, created.body);
+  const intentId = created.json<{ result: { intents: Array<{ id: string }> } }>().result.intents[0]!.id;
+  const command: ShoppingCommand = {
+    action: "resolve", intentId,
+    request: { operationId: "shopping-v5-resolve-transfer", eventAt: "2026-11-26T02:07:00.000Z", resolution: "completed" },
+  };
+  await transfer(command);
+  const before = await shoppingInventorySnapshot(target.db);
+  const result = await replayShoppingTwice(target, "POST", `/shopping/intents/${encodeURIComponent(intentId)}/resolve`, command.request) as {
+    intent: { id: string; state: string; resolution: string; resolvedByMemberId: string };
+  };
+  assert.equal(result.intent.id, intentId);
+  assert.equal(result.intent.state, "resolved");
+  assert.equal(result.intent.resolution, "completed");
+  assert.equal(result.intent.resolvedByMemberId, memberId);
+  const active = await target.app.inject({ method: "GET", url: "/shopping/intents", headers: headers() });
+  assert.deepEqual(active.json().intents, []);
+  const history = await target.app.inject({ method: "GET", url: "/shopping/intents?includeResolved=true", headers: headers() });
+  assert.deepEqual(history.json().intents, [result.intent]);
+  await assertTransferredShoppingLedger(target.db, command);
+  assert.deepEqual(await shoppingInventorySnapshot(target.db), before);
+});
+
+test("Shopping archive replays an edit with its exact optimistic-lock timestamp", async (context) => {
+  const { source, target, transfer } = await shoppingArchiveHarness(context);
+  const productId = "product:shopping-v5-edit";
+  await source.db.query("INSERT INTO products(id,kind,display_name,owner_household_id) VALUES($1,'generic','Bread',NULL)", [productId]);
+  const created = await source.app.inject({ method: "POST", url: "/shopping/intents", headers: headers(), payload: {
+    operationId: "shopping-v5-edit-seed", productId, quantity: { value: 1, unit: "piece" },
+    note: "Original", eventAt: "2026-11-26T02:00:00.000Z",
+  } });
+  assert.equal(created.statusCode, 200, created.body);
+  const current = created.json<{ result: { intents: Array<{ id: string; updatedAt: string }> } }>().result.intents[0]!;
+  const command: ShoppingCommand = {
+    action: "edit", intentId: current.id,
+    request: { operationId: "shopping-v5-edit-transfer", eventAt: "2026-11-26T02:08:00.000Z",
+      expectedUpdatedAt: current.updatedAt, quantity: { value: 3, unit: "piece" }, note: "Three loaves",
+    },
+  };
+  await transfer(command);
+  const imported = await target.app.inject({ method: "GET", url: "/shopping/intents", headers: headers() });
+  assert.equal(imported.json().intents[0]?.updatedAt, command.request.expectedUpdatedAt);
+  const before = await shoppingInventorySnapshot(target.db);
+  const result = await replayShoppingTwice(target, "PATCH", `/shopping/intents/${encodeURIComponent(current.id)}`, command.request) as {
+    intent: { id: string; updatedAt: string; quantity: unknown; origin: { note: string } };
+  };
+  assert.equal(result.intent.id, current.id);
+  assert.deepEqual(result.intent.quantity, { value: 3, unit: "piece" });
+  assert.equal(result.intent.origin.note, "Three loaves");
+  assert.notEqual(result.intent.updatedAt, current.updatedAt);
+  await assertTransferredShoppingLedger(target.db, command);
+  assert.deepEqual(await shoppingInventorySnapshot(target.db), before);
+});
+
+test("Shopping archive removing a rule resolves its active minimum-stock intent", async (context) => {
+  const { source, target, transfer } = await shoppingArchiveHarness(context);
+  const productId = "product:shopping-v5-remove-rule";
+  await source.db.query("INSERT INTO products(id,kind,display_name,owner_household_id) VALUES($1,'generic','Milk',NULL)", [productId]);
+  const ruleUrl = `/products/${encodeURIComponent(productId)}/minimum-stock`;
+  const saved = await source.app.inject({ method: "PUT", url: ruleUrl, headers: headers(), payload: {
+    operationId: "shopping-v5-remove-seed-rule", eventAt: "2026-11-26T02:00:00.000Z",
+    minimum: { value: 2, unit: "piece" }, target: { value: 5, unit: "piece" },
+  } });
+  assert.equal(saved.statusCode, 200, saved.body);
+  const initialRefresh = await source.app.inject({ method: "POST", url: "/shopping/minimum-stock/refresh", headers: headers(), payload: {
+    operationId: "shopping-v5-remove-seed-refresh", eventAt: "2026-11-26T02:01:00.000Z",
+  } });
+  assert.equal(initialRefresh.statusCode, 200, initialRefresh.body);
+  const intentId = initialRefresh.json<{ result: { intents: Array<{ id: string }> } }>().result.intents[0]!.id;
+  const command: ShoppingCommand = {
+    action: "remove_rule", productId,
+    request: { operationId: "shopping-v5-remove-rule-transfer", eventAt: "2026-11-26T02:09:00.000Z" },
+  };
+  await transfer(command);
+  const before = await shoppingInventorySnapshot(target.db);
+  const result = await replayShoppingTwice(target, "DELETE", ruleUrl, command.request) as {
+    deleted: boolean; resolvedIntentIds: string[];
+  };
+  assert.equal(result.deleted, true);
+  assert.deepEqual(result.resolvedIntentIds, [intentId]);
+  await replayShoppingTwice(target, "POST", "/shopping/minimum-stock/refresh", {
+    operationId: `${command.request.operationId}:refresh`, eventAt: command.request.eventAt,
+  });
+  const rules = await target.app.inject({ method: "GET", url: "/shopping/minimum-stock-rules", headers: headers() });
+  assert.deepEqual(rules.json().rules, []);
+  const active = await target.app.inject({ method: "GET", url: "/shopping/intents", headers: headers() });
+  assert.deepEqual(active.json().intents, []);
+  const history = await target.app.inject({ method: "GET", url: "/shopping/intents?includeResolved=true", headers: headers() });
+  assert.equal(history.json().intents[0]?.id, intentId);
+  assert.equal(history.json().intents[0]?.resolution, "no_longer_needed");
+  await assertTransferredShoppingLedger(target.db, command, true);
+  assert.deepEqual(await shoppingInventorySnapshot(target.db), before);
+});
+
+test("Shopping archive refresh derives an unmet minimum-stock requirement", async (context) => {
+  const { source, target, transfer } = await shoppingArchiveHarness(context);
+  const productId = "product:shopping-v5-refresh";
+  await source.db.query("INSERT INTO products(id,kind,display_name,owner_household_id) VALUES($1,'generic','Milk',NULL)", [productId]);
+  await source.db.query(
+    "INSERT INTO stock_lots(id,household_id,product_id,acquired_quantity,remaining_quantity,normalized_unit) VALUES($1,$2,$3,1,1,'piece')",
+    ["lot:shopping-v5-refresh", householdId, productId],
+  );
+  const ruleUrl = `/products/${encodeURIComponent(productId)}/minimum-stock`;
+  const saved = await source.app.inject({ method: "PUT", url: ruleUrl, headers: headers(), payload: {
+    operationId: "shopping-v5-refresh-seed-rule", eventAt: "2026-11-26T02:00:00.000Z",
+    minimum: { value: 2, unit: "piece" }, target: { value: 5, unit: "piece" },
+  } });
+  assert.equal(saved.statusCode, 200, saved.body);
+  const command: ShoppingCommand = {
+    action: "refresh", request: { operationId: "shopping-v5-refresh-transfer", eventAt: "2026-11-26T02:10:00.000Z" },
+  };
+  await transfer(command);
+  const before = await shoppingInventorySnapshot(target.db);
+  const result = await replayShoppingTwice(target, "POST", "/shopping/minimum-stock/refresh", command.request) as {
+    intents: Array<{ productId: string; quantity: unknown; origin: { kind: string } }>;
+  };
+  assert.equal(result.intents.length, 1);
+  assert.equal(result.intents[0]?.productId, productId);
+  assert.deepEqual(result.intents[0]?.quantity, { value: 4, unit: "piece" });
+  assert.equal(result.intents[0]?.origin.kind, "minimum_stock");
+  assert.deepEqual((await target.app.inject({ method: "GET", url: "/shopping/intents", headers: headers() })).json().intents, result.intents);
+  await assertTransferredShoppingLedger(target.db, command);
+  assert.deepEqual(await shoppingInventorySnapshot(target.db), before);
+});
+
+for (const engine of ["PGlite", "PostgreSQL"]) {
+  const databaseUrl = engine === "PostgreSQL" ? process.env.GROCERIES_HOUSEHOLD_POSTGRES_URL : undefined;
+  const skip = engine === "PostgreSQL" && !databaseUrl ? "requires GROCERIES_HOUSEHOLD_POSTGRES_URL" : false;
+  test(`stocktake review survives staged transfer to ${engine} and Apply replay`, { skip }, async (context) => {
+    const root = await mkdtemp(join(tmpdir(), "stocktake-transfer-"));
+    const media = createLocalReceiptMediaStore(join(root, "photos"));
+    const source = await createTestServer({ routeDependencies: {
+      receiptMediaStore: media, householdTransferStore: createLocalHouseholdTransferStore(join(root, "source")),
+    } });
+    const target = await createTestServer({ databaseUrl, resetDatabase: !!databaseUrl, routeDependencies: {
+      receiptMediaStore: createLocalReceiptMediaStore(join(root, "restored")),
+      householdTransferStore: createLocalHouseholdTransferStore(join(root, "target")),
+    } });
+    context.after(async () => {
+      await source.app.close();
+      await target.app.close();
+      await rm(root, { recursive: true, force: true });
+    });
+    await seedAccess(source.db, true);
+    await seedAccess(target.db);
+    const bytes = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64");
+    const photo = await media.persist(bytes, sha256(bytes));
+    await source.db.query(`INSERT INTO stocktake_sessions(id,household_id,client_session_id,location_scope,state,created_by_member_id)
+      VALUES('session',$1,'client-session','pantry','open',$2),('foreign',$3,'client-session','pantry','open',$4)`,
+    [householdId, memberId, otherHouseholdId, otherMemberId]);
+    await source.db.query(`INSERT INTO stocktake_observations(id,household_id,session_id,client_observation_id,view_type,
+      media_storage_key,original_name,content_type,size_bytes,sha256,captured_at,created_by_member_id)
+      VALUES('photo',$1,'session','client-observation','overview',$2,'sample.png','image/png',$3,$4,now(),$5)`,
+    [householdId, photo.storageKey, bytes.length, sha256(bytes), memberId]);
+    await source.db.exec("INSERT INTO products(id,kind,display_name) VALUES('found-only','generic','Beans')");
+    const add = (app: typeof source.app, proposal: string) => app.inject({
+      method: "POST", url: "/stocktakes/client-session/found-items", headers: headers(),
+      payload: { clientItemId: "client-" + proposal, sourceProposalId: proposal, displayName: "Beans",
+        productId: "found-only", countedQuantity: 2, unit: "piece", evidenceObservationIds: ["client-observation"] },
+    });
+    assert.equal((await add(source.app, "old")).statusCode, 200);
+    assert.equal((await source.app.inject({
+      method: "DELETE", url: "/stocktakes/client-session/found-items/client-old", headers: headers(),
+    })).statusCode, 200);
+    await source.db.exec(`INSERT INTO stocktake_photo_proposals(session_id,proposal_id,overlap_group_id)
+      VALUES('session','beans','group-a'),('session','same-beans','group-a'),('foreign','beans','private')`);
+    const first = await add(source.app, "beans");
+    assert.equal(first.statusCode, 200, first.body);
+    assert.equal((await add(source.app, "same-beans")).statusCode, 409);
+    const exported = await source.app.inject({
+      method: "POST", url: "/household/transfer/exports", headers: headers(), payload: { pendingOperations: [] },
+    });
+    assert.equal(exported.statusCode, 200, exported.body);
+    const bytesOut = await readExportArchive(source.app, exported.json().transfer);
+    const archive = JSON.parse(bytesOut.toString());
+    const snapshot = await exportHouseholdTransferBackup(source.db, media, householdId, archive.pendingState, new Date(archive.exportedAt));
+    assert.equal(bytesOut.toString(), JSON.stringify(snapshot));
+    assert.equal(archive.recordCounts.stocktake_found_items, 2);
+    assert.equal(archive.recordCounts.stocktake_photo_proposals, 2);
+    assert.deepEqual(snapshot.tables.products.map(p => p.id), ["found-only"]);
+    async function restore(value: unknown) {
+      const staged = await stageImportArchive(target.app, Buffer.from(JSON.stringify(value)));
+      return target.app.inject({
+        method: "POST", url: `/household/transfer/imports/${staged.sessionId}/finalize`, headers: headers(),
+      });
+    }
+    for (const patch of [
+      { household_id: otherHouseholdId }, { session_id: "foreign" }, { evidence_observation_ids: ["photo"] },
+      { product_id: "absent" }, { counted_quantity: -1 }, { overlap_group_id: null }, { extra: true },
+    ]) {
+      const bad = structuredClone(snapshot);
+      Object.assign(bad.tables.stocktake_found_items.find(r => !r.removed_at)!, patch);
+      assert.equal((await restore(bad)).statusCode, 400);
+    }
+    assert.equal((await target.db.query("SELECT id FROM stocktake_sessions")).rows.length, 0);
+    const duplicate = structuredClone(snapshot);
+    duplicate.tables.stocktake_photo_proposals.push(duplicate.tables.stocktake_photo_proposals[0]!);
+    assert.equal((await restore(duplicate)).statusCode, 400);
+    duplicate.recordCounts.stocktake_photo_proposals++;
+    assert.equal((await restore(duplicate)).statusCode, 400);
+    const legacy = JSON.parse(bytesOut.toString());
+    legacy.formatVersion = 5;
+    for (const section of [legacy.tables, legacy.recordCounts]) {
+      delete section.stocktake_found_items;
+      delete section.stocktake_photo_proposals;
+    }
+    assert.equal((await restore({ ...legacy, formatVersion: 6 })).statusCode, 400);
+    const partial = await restore(legacy);
+    assert.equal(partial.json().result.legacyStocktakeEvidenceMissing, true);
+    await target.db.exec("INSERT INTO stocktake_photo_proposals VALUES ('session','same-beans','other')");
+    assert.equal((await restore(archive)).statusCode, 409);
+    assert.deepEqual((await target.db.query("SELECT proposal_id FROM stocktake_photo_proposals")).rows,
+      [{ proposal_id: "same-beans" }]);
+    await target.db.exec("DELETE FROM stocktake_photo_proposals WHERE session_id='session'");
+    // A pre-binding item must not acquire a different group from the destination.
+    await target.db.exec("INSERT INTO stocktake_photo_proposals VALUES ('session','beans','other')");
+    const preBinding = structuredClone(snapshot);
+    preBinding.tables.stocktake_photo_proposals = [];
+    preBinding.recordCounts.stocktake_photo_proposals = 0;
+    assert.equal((await restore(preBinding)).statusCode, 409);
+    assert.equal((await target.db.query("SELECT id FROM stocktake_found_items")).rows.length, 0);
+    await target.db.exec("DELETE FROM stocktake_photo_proposals WHERE session_id='session'");
+    const imported = await restore(archive);
+    assert.equal(imported.statusCode, 200, imported.body);
+    assert.equal(imported.json().result.legacyStocktakeEvidenceMissing, undefined);
+    assert.equal(imported.json().result.insertedByTable.stocktake_found_items, 2);
+    assert.equal((await restore(archive)).json().result.insertedRecords, 0);
+    const conflict = structuredClone(snapshot);
+    conflict.tables.stocktake_found_items[0]!.counted_quantity = 9;
+    conflict.tables.stocktake_photo_proposals.push({ session_id: "session", proposal_id: "extra", overlap_group_id: null });
+    conflict.recordCounts.stocktake_photo_proposals++;
+    assert.equal((await restore(conflict)).statusCode, 409);
+    assert.equal((await target.db.query("SELECT proposal_id FROM stocktake_photo_proposals")).rows.length, 2);
+    assert.deepEqual(await loadOpenStocktake(target.db, householdId), await loadOpenStocktake(source.db, householdId));
+    assert.equal((await add(target.app, "same-beans")).statusCode, 409);
+    await source.db.exec("UPDATE stocktake_found_items SET session_id='foreign' WHERE removed_at IS NOT NULL");
+    await assert.rejects(exportHouseholdTransferBackup(source.db, media, householdId, archive.pendingState), /stocktake review/);
+    const invalid = await source.app.inject({
+      method: "POST", url: "/household/transfer/exports", headers: headers(), payload: { pendingOperations: [] },
+    });
+    assert.ok(invalid.statusCode >= 400 && !invalid.json().transfer);
+    const movements = async () => (await target.db.query("SELECT quantity FROM stock_movements")).rows;
+    assert.deepEqual(await movements(), []);
+    for (let i = 0; i < 2; i++) {
+      const applied = await target.app.inject({
+        method: "POST", url: "/stocktakes/client-session/apply", headers: headers(), payload: { operationId: "apply-stocktake-a" },
+      });
+      assert.equal(applied.statusCode, 200, applied.body);
+      assert.deepEqual((await movements()).map(row => Number(row.quantity)), [2]);
+    }
+  });
+}
+
+test("fresh authenticated installation restores the exporting identity without copying access rights", async t => {
+  const root = await mkdtemp(join(tmpdir(), "grocehouse-restore-"));
+  const media = createLocalReceiptMediaStore(join(root, "source"));
+  const destination = createLocalReceiptMediaStore(join(root, "destination"));
+  const source = await createTestServer({ routeDependencies: { receiptMediaStore: media } });
+  const databaseUrl = process.env.GROCERIES_HOUSEHOLD_POSTGRES_URL;
+  const target = await createTestServer({
+    databaseUrl, resetDatabase: Boolean(databaseUrl),
+    routeDependencies: {
+      requireAuthenticatedSession: true, allowLegacyAccess: false, receiptMediaStore: destination,
+      householdTransferStore: createLocalHouseholdTransferStore(join(root, "stage")),
+    },
+  });
+  t.after(async () => {
+    await source.app.close();
+    await target.app.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const access = { householdId, memberId };
+  const bytes = Buffer.alloc(HOUSEHOLD_TRANSFER_CHUNK_SIZE_BYTES + 15, 123);
+  const { persisted, digest } = await seedRetainedSource(source.db, media, bytes);
+  await registerHouseholdMember(source.db, { householdId, memberId: "member:two" }, "Second");
+  await setHouseholdOwner(source.db, access);
+  await issueInvitation(source.db, access, 24);
+  const expires = new Date(Date.now() + 60000);
+  const old = await issueHouseholdSession(source.db, access, expires);
+  const file = join(root, "backup.json");
+  const response = await source.app.inject({
+    method: "POST", url: "/household/transfer/exports", headers: { authorization: "Bearer " + old.token },
+    payload: { pendingOperations: [] },
+  });
+  assert.equal(response.statusCode, 200, response.body);
+  const transfer = response.json().transfer;
+  const archive = await readExportArchive(source.app, transfer);
+  await writeFile(file, archive);
+  const prepare = () => prepareHouseholdRestore(target.db, access, file, transfer.sha256);
+  const count = async (table: string) => (await target.db.query(`SELECT 1 FROM ${table}`)).rows.length;
+  await assert.rejects(prepareHouseholdRestore(target.db, access, file, "0".repeat(64)), /SHA-256/);
+  await assert.rejects(prepareHouseholdRestore(target.db, { ...access, householdId: "wrong" }, file, transfer.sha256), /householdId/);
+  await assert.rejects(prepareHouseholdRestore(target.db, { ...access, memberId: "member:two" }, file, transfer.sha256), /another member/);
+  assert.equal(await count("households"), 1); // Migration seed only.
+  await assert.rejects(issueHouseholdSession(target.db, access, expires), /membership/);
+  await prepare();
+  await assert.rejects(prepare(), /duplicate key/);
+  assert.equal(await count("household_memberships"), 2); // Seed plus exporting member only.
+  assert.equal(await count("receipt_sources"), 0);
+  assert.equal(await count("household_sessions"), 0);
+  const oldSession = await target.app.inject({ method: "GET", url: "/session", headers: { authorization: "Bearer " + old.token } });
+  assert.equal(oldSession.statusCode, 401);
+  const fresh = await issueHouseholdSession(target.db, access, expires);
+  const auth = { authorization: "Bearer " + fresh.token };
+  const staged = await stageImportArchive(target.app, archive, auth);
+  const finalize = () => target.app.inject({
+    method: "POST", url: `/household/transfer/imports/${staged.sessionId}/finalize`, headers: auth,
+  });
+  // Simulate sign-out after the request passes authentication but before its database write.
+  const persist = destination.persistStream!;
+  destination.persistStream = async (...args) => {
+    const stored = await persist(...args);
+    await revokeHouseholdSession(target.db, fresh.token);
+    return stored;
+  };
+  const denied = await finalize();
+  assert.equal(denied.statusCode, 401, denied.body);
+  assert.equal(denied.json().result, undefined);
+  assert.equal(await count("receipt_sources"), 0);
+  assert.equal(await count("household_memberships"), 2);
+
+  destination.persistStream = persist;
+  auth.authorization = "Bearer " + (await issueHouseholdSession(target.db, access, expires)).token;
+  const imported = await finalize();
+  assert.equal(imported.statusCode, 200, imported.body);
+  assert.equal((await finalize()).json().result.insertedRecords, 0);
+  assert.equal(await count("household_owners"), 0);
+  assert.equal(await count("household_invitations"), 0);
+  assert.equal(await count("household_sessions"), 2); // Only the two locally issued sessions.
+  assert.equal(await count("household_memberships"), 3);
+  assert.deepEqual(await destination.read(persisted.storageKey, digest), bytes);
 });

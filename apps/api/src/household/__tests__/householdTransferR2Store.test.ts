@@ -15,13 +15,32 @@ const householdId = "household:transfer";
 const otherHousehold = "household:other";
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
-function testBucket() {
+function testBucket(options: { stallChunkBody?: boolean; stallChunkGet?: boolean } = {}) {
   const objects = new Map<string, Uint8Array>();
   let failPublication = false;
   let failResultPublication = false;
   let loseChunkWriteResponseAt: number | undefined;
   let chunkWriteCount = 0;
   let failDelete = false;
+  let chunkBodyCancelCount = 0;
+  let resolveChunkBodyReadStarted!: () => void;
+  const chunkBodyReadStarted = new Promise<void>((resolve) => {
+    resolveChunkBodyReadStarted = resolve;
+  });
+  let resolveChunkBodyCancelled!: () => void;
+  const chunkBodyCancelled = new Promise<void>((resolve) => {
+    resolveChunkBodyCancelled = resolve;
+  });
+  let releaseChunkGet!: () => void;
+  const chunkGetGate = new Promise<void>((resolve) => {
+    releaseChunkGet = resolve;
+  });
+  let resolveChunkGetStarted!: () => void;
+  const chunkGetStarted = new Promise<void>((resolve) => {
+    resolveChunkGetStarted = resolve;
+  });
+  let chunkGetSignaled = false;
+  let chunkBodyReadSignaled = false;
   const bucket: R2HouseholdTransferBucket = {
     async put(key, value, options) {
       assert.equal(options.onlyIf.get("If-None-Match"), "*");
@@ -37,7 +56,42 @@ function testBucket() {
     },
     async get(key) {
       const bytes = objects.get(key);
-      return bytes ? { size: bytes.length, async arrayBuffer() { return Uint8Array.from(bytes).buffer; } } : null;
+      if (!bytes) return null;
+      const stalledChunk = options.stallChunkBody === true && key.endsWith(".part");
+      if (options.stallChunkGet === true && key.endsWith(".part")) {
+        if (!chunkGetSignaled) {
+          chunkGetSignaled = true;
+          resolveChunkGetStarted();
+        }
+        await chunkGetGate;
+      }
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          if (stalledChunk) {
+            controller.enqueue(Uint8Array.from(bytes.subarray(0, Math.max(1, Math.ceil(bytes.length / 2)))));
+          } else {
+            controller.enqueue(Uint8Array.from(bytes));
+            controller.close();
+          }
+        },
+        pull() {
+          if (stalledChunk && !chunkBodyReadSignaled) {
+            chunkBodyReadSignaled = true;
+            resolveChunkBodyReadStarted();
+          }
+        },
+        cancel() {
+          if (stalledChunk) {
+            chunkBodyCancelCount += 1;
+            resolveChunkBodyCancelled();
+          }
+        },
+      });
+      return {
+        size: bytes.length,
+        body,
+        async arrayBuffer() { return Uint8Array.from(bytes).buffer; },
+      };
     },
     async list({ prefix, cursor }) {
       const keys = [...objects.keys()].filter((key) => key.startsWith(prefix)).sort();
@@ -61,8 +115,57 @@ function testBucket() {
     loseResultResponse: () => { failResultPublication = true; },
     loseChunkWriteResponse: (chunkIndex = 0) => { loseChunkWriteResponseAt = chunkIndex; },
     failDelete: () => { failDelete = true; },
+    chunkBodyReadStarted,
+    chunkBodyCancelled,
+    chunkGetStarted,
+    releaseChunkGet: () => releaseChunkGet(),
+    get chunkBodyCancelCount() { return chunkBodyCancelCount; },
   };
 }
+
+test("R2 pending-media range cancellation stops the retained object body stream", async () => {
+  const bucketState = testBucket({ stallChunkBody: true });
+  const { bucket, chunkBodyReadStarted } = bucketState;
+  const store = createR2HouseholdTransferStore(bucket);
+  const archive = Buffer.from("pending-media-range");
+  const transfer = await store.createImport(householdId, {
+    sizeBytes: archive.length,
+    sha256: sha256(archive),
+  });
+  await store.writeImportChunk(householdId, transfer.sessionId, 0, archive);
+  const reader = await store.openImport(householdId, transfer.sessionId);
+  const controller = new AbortController();
+  const pendingRead = reader.readRange(0, archive.length, controller.signal)[Symbol.asyncIterator]().next();
+
+  await chunkBodyReadStarted;
+  controller.abort(new Error("pending-media consumer disconnected"));
+
+  await assert.rejects(pendingRead, /pending-media consumer disconnected/);
+  assert.equal(bucketState.chunkBodyCancelCount, 1, "the R2 object body stream is cancelled exactly once");
+});
+
+test("R2 pending-media cancellation stops waiting for a pending object lookup and cancels its late body", async () => {
+  const bucketState = testBucket({ stallChunkBody: true, stallChunkGet: true });
+  const store = createR2HouseholdTransferStore(bucketState.bucket);
+  const archive = Buffer.from("pending-media-range");
+  const transfer = await store.createImport(householdId, {
+    sizeBytes: archive.length,
+    sha256: sha256(archive),
+  });
+  await store.writeImportChunk(householdId, transfer.sessionId, 0, archive);
+  const reader = await store.openImport(householdId, transfer.sessionId);
+  const controller = new AbortController();
+  const pendingRead = reader.readRange(0, archive.length, controller.signal)[Symbol.asyncIterator]().next();
+
+  await bucketState.chunkGetStarted;
+  controller.abort(new Error("pending-media consumer disconnected during R2 lookup"));
+
+  await assert.rejects(pendingRead, /pending-media consumer disconnected during R2 lookup/);
+  assert.equal(bucketState.chunkBodyCancelCount, 0, "the object body has not arrived yet");
+  bucketState.releaseChunkGet();
+  await bucketState.chunkBodyCancelled;
+  assert.equal(bucketState.chunkBodyCancelCount, 1, "a late R2 object body is cancelled exactly once");
+});
 
 test("R2 finalization reuses the winning export after concurrent calls and a lost response", async () => {
   const { bucket, objects, loseResultResponse } = testBucket();
@@ -301,6 +404,62 @@ test("R2 export removes all staged chunks when a later chunk write response is l
     /chunk write response lost/,
   );
   assert.equal(objects.size, 0);
+});
+
+test("R2 export waits for an outstanding PUT before cleaning up after cancellation", async () => {
+  const state = testBucket();
+  const controller = new AbortController();
+  const reason = new Error("export disconnected during PUT");
+  let started!: () => void;
+  let release!: () => void;
+  const putStarted = new Promise<void>((resolve) => { started = resolve; });
+  const putGate = new Promise<void>((resolve) => { release = resolve; });
+  const deleted: string[][] = [];
+  const bucket: R2HouseholdTransferBucket = {
+    ...state.bucket,
+    async put(key, value, options) {
+      if (key.endsWith(".part")) {
+        started();
+        await putGate;
+      }
+      return state.bucket.put(key, value, options);
+    },
+    async delete(keys) {
+      deleted.push([...keys]);
+      return state.bucket.delete(keys);
+    },
+  };
+  const exportResult = createR2HouseholdTransferStore(bucket).createExport(
+    householdId, Buffer.from("staged archive"), controller.signal,
+  );
+  await putStarted;
+  controller.abort(reason);
+  assert.equal(deleted.length, 0);
+  release();
+  await assert.rejects(exportResult, (error: unknown) => error === reason);
+  assert.equal(deleted.length, 1);
+  assert.equal(deleted[0]?.length, 1);
+  assert.equal(state.objects.size, 0);
+});
+
+test("R2 export never deletes an object owned by a conflicting conditional write", async () => {
+  const state = testBucket();
+  const owned = Buffer.from("another operation's chunk");
+  const bucket: R2HouseholdTransferBucket = {
+    ...state.bucket,
+    async put(key, value, options) {
+      if (key.endsWith(".part")) state.objects.set(key, owned);
+      return state.bucket.put(key, value, options);
+    },
+    async delete() {
+      throw new Error("conflicting object must not be deleted");
+    },
+  };
+  await assert.rejects(
+    createR2HouseholdTransferStore(bucket).createExport(householdId, Buffer.from("archive")),
+    HouseholdTransferSessionConflictError,
+  );
+  assert.deepEqual([...state.objects.values()].map((value) => Buffer.from(value)), [owned]);
 });
 
 test("R2 export exposes cleanup failure while preserving the producer failure", async () => {

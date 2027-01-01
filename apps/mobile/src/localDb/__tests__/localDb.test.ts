@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,6 +8,10 @@ import test from "node:test";
 import type { SQLiteDatabase } from "expo-sqlite";
 import type { StocktakeSession } from "@groceries/domain";
 import { eur } from "@groceries/domain";
+import { createNativeReceiptSubmission } from "../../receipts/intake/createNativeReceiptSubmission";
+import { dispatchOutboxOperation, serializeOutboxPayload } from "../../offline/outbox";
+import { createMobileReplayTransport } from "../../offline/outboxReplay";
+import type { NativeReceiptOcrResult } from "../../../modules/receipt-ocr/src/ReceiptOcr.types";
 import type { ReviewDraft } from "../../api";
 import type { PantryItem } from "../../api";
 import type { AccessContext } from "../../household/accessContext";
@@ -176,7 +181,7 @@ async function openMigratedDatabase(filename = ":memory:"): Promise<TestDatabase
 test("database facade reports the persisted schema version", async () => {
   const testDatabase = await openMigratedDatabase();
   try {
-    assert.equal(await schemaVersion(testDatabase.database), "8");
+    assert.equal(await schemaVersion(testDatabase.database), "9");
   } finally {
     testDatabase.close();
   }
@@ -267,6 +272,75 @@ test("household transfer import attempt survives restart and stays scoped to the
     reopened?.close();
     path.cleanup();
   }
+});
+
+test("colons in household and member IDs cannot alias transfers, active receipts or sync revisions", async () => {
+  const path = temporaryDatabasePath();
+  const first = { householdId: "home:a", memberId: "sam" };
+  const second = { householdId: "home", memberId: "a:sam" };
+  const attempt = { fileUri: "file:///private/first.json", sizeBytes: 123, sha256: "a".repeat(64), sessionId: null };
+  let h = await openMigratedDatabase(path.filename);
+  try {
+    await saveHouseholdTransferImportAttempt(h.database, first, attempt);
+    await saveHouseholdTransferExportAttempt(h.database, first, attempt);
+    const receipt = await createReceiptSession(h.database, first, { uri: "file:///first.jpg", name: "first.jpg" });
+    await replacePantryCacheFromSync(h.database, first, [apple], "pantry-first");
+    await replaceHouseholdSnapshotFromSync(h.database, first, [apple], householdSnapshot, "snapshot-first");
+    h.close();
+    h = await openMigratedDatabase(path.filename);
+    const db = h.database;
+    assert.equal(await readHouseholdTransferImportAttempt(db, second), null);
+    assert.equal(await readHouseholdTransferExportAttempt(db, second), null);
+    assert.equal(await householdSnapshotRevision(db, second), undefined);
+    assert.equal(await householdSyncRevision(db, second), undefined);
+    await clearHouseholdTransferImportAttempt(db, second);
+    await saveHouseholdTransferExportAttempt(db, second, null);
+    await createReceiptSession(db, second, { uri: "file:///second.jpg", name: "second.jpg" });
+    await replacePantryCacheFromSync(db, second, [], "pantry-second");
+    assert.deepEqual(await readHouseholdTransferImportAttempt(db, first), attempt);
+    assert.deepEqual(await readHouseholdTransferExportAttempt(db, first), attempt);
+    assert.equal((await activeReceiptSession(db, first))?.id, receipt.id);
+    assert.equal(await householdSnapshotRevision(db, first), "snapshot-first");
+    assert.equal(await householdSyncRevision(db, first), "pantry-first");
+  } finally { h.close(); path.cleanup(); }
+});
+
+test("v9 migrates only provable receipt ownership and never assigns an ambiguous transfer", async () => {
+  const h = await openMigratedDatabase();
+  const db = h.database;
+  try {
+    const first = { householdId: "home:a", memberId: "sam" };
+    const second = { householdId: "home", memberId: "a:sam" };
+    const attempt = { fileUri: "file:///private/old.json", sizeBytes: 123, sha256: "a".repeat(64), sessionId: null };
+    await saveHouseholdTransferImportAttempt(db, householdA, attempt);
+    const old = JSON.stringify({ version: 1, ...attempt });
+    await db.execAsync(`
+      UPDATE local_meta SET value='8' WHERE key='schema_version';
+      INSERT INTO receipt_sessions(household_id,member_id,id,source_uri,source_name,status,updated_at)
+      VALUES ('home:a','sam','saved','file:///saved.jpg','saved.jpg','selected','2026-12-01'),
+             ('home','a:sam','other','file:///other.jpg','other.jpg','selected','2026-12-01'),
+             ('home:b','sam','same','file:///left.jpg','left.jpg','selected','2026-12-01'),
+             ('home','b:sam','same','file:///right.jpg','right.jpg','selected','2026-12-01');
+      INSERT INTO local_meta(key,value) VALUES ('active_receipt_session:home:a:sam','saved'),
+        ('active_receipt_session:home:b:sam','same');
+    `);
+    const key = "household_transfer_import_attempt:home:a:sam";
+    await db.runAsync("INSERT INTO local_meta(key,value) VALUES(?,?)", key, old);
+    h.failNextRunContaining("INSERT OR REPLACE INTO local_meta");
+    await assert.rejects(migrateLocalDatabase(db), /Injected SQLite failure/);
+    assert.equal(await schemaVersion(db), "8");
+    assert.equal(await activeReceiptSession(db, first), null);
+    await migrateLocalDatabase(db);
+    assert.equal(await schemaVersion(db), "9");
+    assert.equal((await activeReceiptSession(db, first))?.id, "saved");
+    assert.equal(await activeReceiptSession(db, second), null);
+    assert.equal(await activeReceiptSession(db, { ...first, householdId: "home:b" }), null);
+    assert.equal(await activeReceiptSession(db, { ...second, memberId: "b:sam" }), null);
+    assert.equal(await readHouseholdTransferImportAttempt(db, first), null);
+    assert.equal(await readHouseholdTransferImportAttempt(db, second), null);
+    assert.equal((await db.getFirstAsync<{ value: string }>("SELECT value FROM local_meta WHERE key=?", key))?.value, old);
+    assert.deepEqual(await readHouseholdTransferImportAttempt(db, householdA), attempt);
+  } finally { h.close(); }
 });
 
 function temporaryDatabasePath(): { filename: string; cleanup(): void } {
@@ -877,7 +951,13 @@ test("outbox persistence preserves scoped identity, retry transitions, and faile
     );
     await clearOperation(testDatabase.database, householdA, "stock-action-first");
     assert.deepEqual(await pendingOutbox(testDatabase.database, householdA), []);
-    await discardFailedOperation(testDatabase.database, householdA, "stock-action-second");
+    const reviewed = await outboxOperation(testDatabase.database, householdA, "stock-action-second");
+    assert.ok(reviewed);
+    for (const changed of [{ payload_hash: "stale" }, { kind: "discard" }, { attempts: reviewed.attempts + 1 }]) {
+      await assert.rejects(discardFailedOperation(testDatabase.database, householdA, "stock-action-second",
+        { ...reviewed, ...changed }), /Review it again/);
+    }
+    await discardFailedOperation(testDatabase.database, householdA, "stock-action-second", reviewed);
     assert.deepEqual((await pendingOutbox(testDatabase.database, householdA)).map((row) => row.operation_id), [
       "stock-action-third",
     ]);
@@ -1238,6 +1318,9 @@ test("failed receipt confirmation recovery is atomic and rotates only the review
     await markOperationSending(testDatabase.database, householdA, "confirm:draft-2");
     await markOperationFailed(testDatabase.database, householdA, "confirm:draft-2", "Revision conflict");
 
+    await assert.rejects(discardFailedOperation(testDatabase.database, householdA, "confirm:draft-2"), /confirmation/i);
+    assert.equal((await outboxOperation(testDatabase.database, householdA, "confirm:draft-2"))?.state, "failed");
+
     testDatabase.failNextRunContaining("UPDATE receipt_sessions");
     await assert.rejects(
       recoverFailedReceiptConfirmation(testDatabase.database, householdA, session.id),
@@ -1375,7 +1458,12 @@ test("failed image recovery atomically replaces its command and survives restart
     const imageId = `receipt-draft:${session.id}`;
     const recoveryId = `receipt-manual-recovery:${session.id}`;
     const expectedSource = { uri: session.source_uri, name: session.source_name };
-    const image = { operationId: imageId, kind: "receipt_draft_create", payload: { sessionId: session.id, uri: session.source_uri, originalName: session.source_name }, eventAt: "2026-12-02T10:00:00.000Z" };
+    const image = {
+      operationId: imageId,
+      kind: "receipt_draft_create",
+      payload: { sessionId: session.id, uri: session.source_uri, originalName: session.source_name },
+      eventAt: "2026-12-02T10:00:00.000Z",
+    };
     await enqueueOperation(source.database, householdA, image);
     await enqueueOperation(source.database, householdA, { operationId: "later", kind: "consume", payload: {}, eventAt: "2026-12-02T10:01:00.000Z" });
     await assert.rejects(queueManualReceiptRecovery(source.database, householdAOtherMember, session.id, manualEvidence, expectedSource));
@@ -1425,6 +1513,192 @@ test("failed image recovery atomically replaces its command and survives restart
     await markReceiptForReview(target.database, householdA, { sessionId: session.id, serverDraftId: "draft:canonical" });
     await assert.rejects(enqueueOperation(target.database, householdA, image));
   } finally { source.close(); target.close(); dbPath.cleanup(); }
+});
+
+
+function queuedNativeSubmission(sessionId: string) {
+  return createNativeReceiptSubmission({
+    intakeId: sessionId,
+    purchaseDay: "2026-12-02",
+    sourceSha256: "a".repeat(64),
+    sourceContentType: "image/jpeg",
+    sourceSizeBytes: 123,
+    native: {
+      engine: "mlkit-latin-bundled",
+      imageWidth: 1000,
+      imageHeight: 2000,
+      rotationDegrees: 0,
+      coordinateSystem: "mlkit-image-pixels",
+      lines: [{
+        id: "line-1",
+        text: "SUMME",
+        bounds: { left: 100, top: 1700, right: 400, bottom: 1800 },
+        corners: null,
+        confidence: null,
+        elements: [],
+      }],
+    } satisfies NativeReceiptOcrResult,
+  });
+}
+
+test("restoring native media rebinds only matching bytes and preserves the queued OCR attempt", async () => {
+  const h = await openMigratedDatabase();
+  try {
+    const db = h.database;
+    const suffix = ".heic-" + "c".repeat(64) + ".jpg";
+    const session = await createReceiptSession(db, householdA, {
+      uri: "file:///receipt-sources/receipt-old" + suffix, name: "original.jpg",
+    });
+    const operationId = `receipt-draft:${session.id}`;
+    const nativeSubmission = queuedNativeSubmission(session.id);
+    const payload = { sessionId: session.id, uri: session.source_uri, originalName: session.source_name, nativeSubmission };
+    await enqueueOperation(db, householdA, { operationId, kind: "receipt_native_create", payload });
+    await markOperationSending(db, householdA, operationId);
+    const digest = { sha256: nativeSubmission.imageSha256, sizeBytes: 123, contentType: "image/jpeg" as const };
+    const source = { uri: "file:///receipt-sources/receipt-new" + suffix, name: "renamed.jpg", digest };
+    const restore = (replacement = source) => replaceReceiptSessionSource(db, householdA, session.id, replacement);
+    await assert.rejects(restore(), /being sent/);
+    await markOperationFailed(db, householdA, operationId, "missing media");
+    const before = (await outboxOperation(db, householdA, operationId))!;
+    await assert.rejects(restore({ ...source, uri: "file:///other.jpg" }), /match/);
+    await assert.rejects(restore({ ...source, uri: source.uri.replace("c".repeat(64), "d".repeat(64)) }), /match/);
+    await assert.rejects(replaceReceiptSessionSource(db, householdA, session.id, {
+      ...source, digest: { ...digest, contentType: "image/png" },
+    }), /match/);
+    await assert.rejects(restore({ ...source, digest: { ...digest, sha256: "b".repeat(64) } }), /match/);
+    await assert.rejects(restore({ ...source, digest: { ...digest, sizeBytes: 124 } }), /match/);
+    h.failNextRunContaining("UPDATE receipt_sessions");
+    await assert.rejects(restore(), /Injected SQLite failure/);
+    assert.equal((await activeReceiptSession(db, householdA))?.source_uri, session.source_uri);
+    assert.deepEqual(await outboxOperation(db, householdA, operationId), before);
+
+    const restored = await restore();
+    assert.equal(restored.source_uri, source.uri);
+    assert.equal(restored.source_name, session.source_name);
+    const expected = serializeOutboxPayload({ ...payload, uri: source.uri });
+    assert.deepEqual({ ...await outboxOperation(db, householdA, operationId) }, {
+      ...before, state: "pending", last_error: null, next_retry_at: null,
+      payload_json: expected.payloadJson, payload_hash: expected.payloadHash,
+    });
+  } finally { h.close(); }
+});
+
+test("failed native receipt recovery replaces its durable evidence atomically", async () => {
+  const h = await openMigratedDatabase();
+  try {
+    const session = await createReceiptSession(h.database, householdA, { uri: "file:///native.jpg", name: "native.jpg" });
+    const nativeSubmission = queuedNativeSubmission(session.id);
+    const imageId = `receipt-draft:${session.id}`;
+    await enqueueOperation(h.database, householdA, {
+      operationId: imageId,
+      kind: "receipt_native_create",
+      payload: { sessionId: session.id, uri: session.source_uri, originalName: session.source_name, nativeSubmission },
+      eventAt: "2026-12-02T10:00:00.000Z",
+    });
+    const operations = await snapshotHouseholdTransferPendingOutbox(h.database, householdA);
+    const original = operations[0]!;
+    const restored = await openMigratedDatabase();
+    try {
+      const uri = "file:///restored/native.jpg";
+      const rewritten = serializeOutboxPayload({ ...JSON.parse(original.payloadJson), uri });
+      const pending = { content: "mobile_outbox_v1" as const, memberId: householdA.memberId,
+        operations: [{ ...original, ...rewritten }] };
+      await assert.rejects(restoreHouseholdTransferPendingOutbox(restored.database, householdA, {
+        ...pending, operations: [{ ...original, kind: "receipt_draft_create" }],
+      }), /Image-only/);
+      assert.equal(await activeReceiptSession(restored.database, householdA), null);
+      await restoreHouseholdTransferPendingOutbox(restored.database, householdA, pending);
+      assert.equal((await activeReceiptSession(restored.database, householdA))?.source_uri, uri);
+      const row = (await outboxOperation(restored.database, householdA, imageId))!;
+      assert.equal(row.kind, "receipt_native_create");
+      let sends = 0;
+      const transport = createMobileReplayTransport({
+        fetchReceiptIntakeStatus: async () => ({
+          intakeId: session.id, state: "completed", draftId: "native-draft",
+          nativeFingerprint: createHash("sha256").update(JSON.stringify(nativeSubmission)).digest("hex"),
+          source: {
+            originalName: "native.jpg", sha256: nativeSubmission.imageSha256,
+            contentType: nativeSubmission.imageContentType, sizeBytes: nativeSubmission.imageSizeBytes,
+          },
+        }),
+        fetchDraft: async (id) => ({ id } as ReviewDraft),
+        retryAcceptedReceiptIntake: async () => assert.fail("must not retry remote extraction"),
+        createImageDraft: async () => assert.fail("must not dispatch image-only"),
+        createNativeImageDraft: async (args) => {
+          assert.equal(args.uri, uri);
+          assert.deepEqual(args.submission, nativeSubmission);
+          if (++sends === 1) throw new Error("lost reply");
+          return { id: "native-draft" };
+        },
+      });
+      await assert.rejects(dispatchOutboxOperation(row, transport), /lost reply/);
+      const replay = await dispatchOutboxOperation({ ...row, attempts: 1 }, transport);
+      assert.equal(replay.kind, "receipt_draft_create");
+      assert.deepEqual(replay.result, { id: "native-draft" });
+      assert.equal(sends, 1);
+    } finally { restored.close(); }
+    await markOperationFailed(h.database, householdA, imageId, "Native OCR unresolved");
+    await assert.rejects(queueManualReceiptRecovery(h.database, householdA, session.id, manualEvidence, {
+      uri: "file:///other.jpg", name: session.source_name,
+    }), /changed/);
+    assert.ok(await outboxOperation(h.database, householdA, imageId));
+    await queueManualReceiptRecovery(h.database, householdA, session.id, manualEvidence, {
+      uri: session.source_uri, name: session.source_name,
+    });
+    assert.equal(await outboxOperation(h.database, householdA, imageId), null);
+    const recovery = await outboxOperation(h.database, householdA, `receipt-manual-recovery:${session.id}`);
+    assert.equal(recovery?.kind, "receipt_manual_intake_recover");
+    assert.equal((await activeReceiptSession(h.database, householdA))?.pending_manual_recovery, 1);
+    await queueManualReceiptRecovery(h.database, householdA, session.id, manualEvidence, {
+      uri: session.source_uri, name: session.source_name,
+    });
+    const recoveryId = recovery!.operation_id;
+    await dispatchOutboxOperation(recovery!, createMobileReplayTransport({
+      fetchReceiptIntakeStatus: async () => ({
+        intakeId: session.id, state: "failed",
+        nativeFingerprint: createHash("sha256").update(JSON.stringify(nativeSubmission)).digest("hex"),
+        source: { originalName: session.source_name, sha256: nativeSubmission.imageSha256,
+          contentType: nativeSubmission.imageContentType, sizeBytes: nativeSubmission.imageSizeBytes },
+      }),
+      fetchDraft: async id => ({ id } as ReviewDraft),
+      recoverFailedReceiptIntake: async (id, body) => {
+        assert.equal(id, session.id);
+        assert.deepEqual(body, { ...manualEvidence, operationId: recoveryId });
+        return { id: "manual-draft" } as ReviewDraft;
+      },
+    }));
+    const destination = await openMigratedDatabase();
+    try {
+      const [pending] = await snapshotHouseholdTransferPendingOutbox(h.database, householdA);
+      const uri = "file:///restored/recovery.jpg";
+      const rewritten = serializeOutboxPayload({ ...JSON.parse(pending!.payloadJson), uri });
+      await restoreHouseholdTransferPendingOutbox(destination.database, householdA, {
+        content: "mobile_outbox_v1", memberId: householdA.memberId, operations: [{ ...pending!, ...rewritten }],
+      });
+      await markOperationSending(destination.database, householdA, recoveryId);
+      await markOperationFailed(destination.database, householdA, recoveryId, "Invalid manual entry");
+      const replacePayload = async (data: unknown) => {
+        const serialized = serializeOutboxPayload(data);
+        await destination.database.runAsync(
+          "UPDATE outbox_items SET payload_json=?,payload_hash=? WHERE operation_id=?",
+          serialized.payloadJson, serialized.payloadHash, recoveryId,
+        );
+      };
+      const saved = JSON.parse(rewritten.payloadJson);
+      await replacePayload({ ...saved, nativeSubmission: { ...nativeSubmission, intakeId: "another-intake" } });
+      await assert.rejects(discardFailedOperation(destination.database, householdA, recoveryId), /Android receipt evidence/);
+      assert.equal(await outboxOperation(destination.database, householdA, imageId), null);
+      await replacePayload({ ...saved, evidence: {} });
+      await discardFailedOperation(destination.database, householdA, recoveryId);
+      const retry = (await outboxOperation(destination.database, householdA, imageId))!;
+      assert.equal(retry.kind, "receipt_native_create");
+      assert.deepEqual(JSON.parse(retry.payload_json), {
+        sessionId: session.id, originalName: session.source_name, uri, nativeSubmission,
+      });
+      assert.equal(retry.attempts, 1);
+      assert.equal(await outboxOperation(destination.database, householdA, recoveryId), null);
+    } finally { destination.close(); }
+  } finally { h.close(); }
 });
 
 

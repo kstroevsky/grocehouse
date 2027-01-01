@@ -1,3 +1,4 @@
+import { manualReceiptRecoveryCommandSchema, nativeReceiptCommandSchema, receiptOriginalDigest } from "@groceries/contracts";
 import { Directory, File, Paths } from "expo-file-system";
 import { NativeModules } from "react-native";
 import {
@@ -28,7 +29,9 @@ import {
   materializeTransferredRecoveryPhotoSource,
   releaseRecoveryPhotoSource,
 } from "../receipts/intake/recoveryMedia";
-import { base64ToBytes, bytesToBase64, createSha256Digest, sha256Hex } from "./transferBytes";
+import { base64ToBytes, bytesToBase64, createSha256Digest, sha256Hex, transferredMediaId } from "./transferBytes";
+import { activeMobileRequestIdentity, mobileRequestAccess, type MobileRequestIdentity } from "./requestIdentity";
+import type { AccessContext } from "./accessContext";
 import type { HouseholdTransferImportAttemptRecord } from "../localDb/householdTransferAttempts";
 
 export interface HouseholdTransferExportResult {
@@ -46,6 +49,7 @@ interface HouseholdTransferExportRecovery {
 }
 
 export interface HouseholdTransferImportOutcome {
+  legacyStocktakeEvidenceMissing?: true;
   insertedRecords: number;
   existingRecords: number;
 }
@@ -212,7 +216,7 @@ function validateExportSession(transfer: HouseholdTransferSession): void {
 }
 
 function pendingMediaKind(value: string): value is HouseholdTransferPendingMediaKind {
-  return value === "receipt_draft_create" || value === "receipt_manual_intake_recover" || value === "receipt_recovery_photo_upload";
+  return value === "receipt_draft_create" || value === "receipt_native_create" || value === "receipt_manual_intake_recover" || value === "receipt_recovery_photo_upload";
 }
 
 function pendingMediaPayload(operation: HouseholdTransferPendingOperation): {
@@ -246,16 +250,18 @@ function writePendingMediaObject(
   operation: HouseholdTransferPendingOperation,
   kind: HouseholdTransferPendingMediaKind,
   write: (text: string) => void,
+  originalDigest?: string,
 ): void {
-  const { uri } = pendingMediaPayload(operation);
-  const file = new File(uri);
+  const { uri, payload } = pendingMediaPayload(operation);
+  const file = new File(originalDigest ? uri + ".heic" : uri);
+  const operationId = originalDigest ? `original:${operation.operationId}` : operation.operationId;
   const expectedSizeBytes = file.size;
   if (!file.exists || !Number.isSafeInteger(expectedSizeBytes) || expectedSizeBytes <= 0) {
     throw new Error(`Pending operation ${operation.operationId} retained media is unavailable`);
   }
 
   const digest = createSha256Digest();
-  write(JSON.stringify({ operationId: operation.operationId, kind }).slice(0, -1) + ',"bytesBase64":"');
+  write(JSON.stringify({ operationId, kind }).slice(0, -1) + ',"bytesBase64":"');
   const handle = file.open();
   let sizeBytes = 0;
   let remainder = new Uint8Array(0);
@@ -286,7 +292,20 @@ function writePendingMediaObject(
     handle.close();
   }
 
-  write(`",${JSON.stringify({ sha256: digest.hex(), sizeBytes }).slice(1)}`);
+  const sha256 = digest.hex();
+  if (originalDigest && originalDigest !== sha256) throw new Error("The HEIC original changed before export");
+  if (!originalDigest) verifyNativeMedia(kind, payload, sha256, sizeBytes);
+  write(`",${JSON.stringify({ sha256, sizeBytes }).slice(1)}`);
+}
+
+function verifyNativeMedia(kind: HouseholdTransferPendingMediaKind, payload: unknown, sha256: string, sizeBytes: number): void {
+  if (kind !== "receipt_native_create" && kind !== "receipt_manual_intake_recover") return;
+  const { nativeSubmission } = kind === "receipt_native_create"
+    ? nativeReceiptCommandSchema.parse(payload) : manualReceiptRecoveryCommandSchema.parse(payload);
+  if (!nativeSubmission) return;
+  if (nativeSubmission.imageSha256 !== sha256 || nativeSubmission.imageSizeBytes !== sizeBytes) {
+    throw new Error("Transferred image does not match native receipt evidence");
+  }
 }
 
 function exportInputDirectory() {
@@ -318,7 +337,9 @@ async function stageExportWithPendingMedia(
     const write = (text: string) => {
       const bytes = encoder.encode(text);
       sizeBytes += bytes.length;
-      if (sizeBytes > MAX_EXPORT_INPUT_BYTES) throw new Error("Pending export input exceeds the transfer size limit");
+      if (sizeBytes > MAX_EXPORT_INPUT_BYTES) {
+        throw new Error("Pending changes exceed the 128 MiB transfer limit. Keep the original installation and photos.");
+      }
       handle.writeBytes(bytes);
       digest.update(bytes);
     };
@@ -335,6 +356,11 @@ async function stageExportWithPendingMedia(
         if (!first) write(",");
         first = false;
         writePendingMediaObject(operation, operation.kind, write);
+        const original = operation.kind !== "receipt_recovery_photo_upload" && receiptOriginalDigest(pendingMediaPayload(operation).uri);
+        if (original) {
+          write(",");
+          writePendingMediaObject(operation, operation.kind, write, original);
+        }
       }
       write("]}}");
     } finally {
@@ -349,7 +375,16 @@ async function stageExportWithPendingMedia(
   }
 }
 
+// Each API call uses the currently active credentials. Never continue a transfer
+// across sign-out or reauthentication, even when the member IDs are identical.
+function requireTransferSession(identity: MobileRequestIdentity): void {
+  if (activeMobileRequestIdentity() !== identity) {
+    throw new Error("Household session changed. Reopen Household to resume the transfer.");
+  }
+}
+
 async function exportInputStatusForAttempt(
+  identity: MobileRequestIdentity,
   attempt: HouseholdTransferImportAttemptRecord,
   recovery?: HouseholdTransferExportRecovery,
 ): Promise<HouseholdTransferImportStatus> {
@@ -363,13 +398,16 @@ async function exportInputStatusForAttempt(
       if (!(error instanceof ApiRequestError) || error.status !== 404) throw error;
     }
   }
+  requireTransferSession(identity);
   const status = await createHouseholdTransferExportInput({ sizeBytes: attempt.sizeBytes, sha256: attempt.sha256 });
   validateImportStatus(status, attempt);
+  requireTransferSession(identity);
   await recovery?.onAttemptChange({ ...attempt, sessionId: status.sessionId });
   return status;
 }
 
 async function createExportWithPendingMedia(
+  identity: MobileRequestIdentity,
   pendingOperations: HouseholdTransferPendingOperation[],
   recovery?: HouseholdTransferExportRecovery,
 ) {
@@ -384,6 +422,7 @@ async function createExportWithPendingMedia(
     }
   } else {
     try {
+      requireTransferSession(identity);
       await recovery?.onAttemptChange(attempt);
     } catch (error) {
       releaseExportInput(attempt.fileUri);
@@ -391,15 +430,27 @@ async function createExportWithPendingMedia(
     }
   }
   try {
-    const status = await exportInputStatusForAttempt(attempt, recovery);
+    requireTransferSession(identity);
+    const status = await exportInputStatusForAttempt(identity, attempt, recovery);
     for (const index of status.missingChunkIndexes) {
       const bytes = readExactChunk(file, index, status.chunkSizeBytes, attempt.sizeBytes);
+      requireTransferSession(identity);
       const uploaded = await uploadHouseholdTransferExportInputChunk(status.sessionId, index, bytesToBase64(bytes));
       if (uploaded.index !== index || uploaded.sizeBytes !== bytes.length || uploaded.sha256 !== sha256Hex(bytes)) {
         throw new Error(`Pending export input chunk ${index} failed integrity validation`);
       }
     }
+    requireTransferSession(identity);
     return { transfer: await finalizeHouseholdTransferExportInput(status.sessionId), fileUri: attempt.fileUri };
+  } catch (error) {
+    // A definite size rejection needs a fresh snapshot after pending work changes.
+    // Keep the durable queue, originals and any interrupted or ambiguous attempt.
+    if (recovery && error instanceof ApiRequestError && error.status === 413) {
+      requireTransferSession(identity);
+      await recovery.onAttemptChange(null);
+      releaseExportInput(attempt.fileUri);
+    }
+    throw error;
   } finally {
     if (!recovery) releaseExportInput(attempt.fileUri);
   }
@@ -407,16 +458,17 @@ async function createExportWithPendingMedia(
 
 const PENDING_MEDIA_BASE64_CHUNK_CHARS = 16 * 1024;
 
-function pendingMediaTemporaryFile(operationId: string, sha256: string): File {
+function pendingMediaTemporaryFile(fileId: string, sha256: string): File {
   const directory = new Directory(Paths.cache, "household-transfer-media");
   directory.create({ idempotent: true, intermediates: true });
-  const file = new File(directory, `transfer-${encodeURIComponent(operationId)}-${sha256}.tmp`);
+  const file = new File(directory, `transfer-${fileId}-${sha256}.tmp`);
   file.create({ overwrite: true });
   return file;
 }
 
 function extractPendingMediaToFile(
   archive: File,
+  fileId: string,
   descriptor: HouseholdTransferPendingMediaDescriptor,
 ): File {
   const range = descriptor.archiveRange;
@@ -432,7 +484,7 @@ function extractPendingMediaToFile(
     throw new Error(`Transferred pending media for ${descriptor.operationId} has an invalid archive range`);
   }
 
-  const temporary = pendingMediaTemporaryFile(descriptor.operationId, descriptor.sha256);
+  const temporary = pendingMediaTemporaryFile(fileId, descriptor.sha256);
   let sourceHandle: ReturnType<File["open"]> | null = null;
   let destinationHandle: ReturnType<File["open"]> | null = null;
   let complete = false;
@@ -499,6 +551,7 @@ function extractPendingMediaToFile(
 }
 
 function materializePendingMedia(
+  access: AccessContext,
   pendingState: HouseholdTransferPendingState,
   pendingMedia: HouseholdTransferPendingMediaDescriptor[],
   archive: File,
@@ -527,29 +580,42 @@ function materializePendingMedia(
         throw new Error(`Transferred pending media for ${operation.operationId} has an invalid size`);
       }
       const { payload, originalName } = pendingMediaPayload(operation);
-      const temporary = extractPendingMediaToFile(archive, object);
+      verifyNativeMedia(object.kind, payload, object.sha256, object.sizeBytes);
+      const digest = operation.kind !== "receipt_recovery_photo_upload" && receiptOriginalDigest(String(payload.uri));
+      const original = digest ? byOperationId.get(`original:${operation.operationId}`) : undefined;
+      if (digest && (!original || original.sha256 !== digest || original.kind !== operation.kind)) {
+        throw new Error("Transferred HEIC original missing or mismatched");
+      }
+      const fileId = transferredMediaId(access, operation.operationId);
+      const temporary = extractPendingMediaToFile(archive, fileId, object);
+      let originalFile: File | undefined;
       let materialized: ReturnType<typeof materializeTransferredReceiptSource> |
         ReturnType<typeof materializeTransferredRecoveryPhotoSource>;
       try {
+        if (original) {
+          originalFile = extractPendingMediaToFile(archive, transferredMediaId(access, original.operationId), original);
+          used.add(original.operationId);
+        }
         materialized = operation.kind !== "receipt_recovery_photo_upload"
           ? materializeTransferredReceiptSource({
-            operationId: operation.operationId,
+            ...(original && originalFile ? { original: { uri: originalFile.uri, sha256: original.sha256, sizeBytes: original.sizeBytes } } : {}),
+            fileId,
             sha256: object.sha256,
             originalName,
             sizeBytes: object.sizeBytes,
             sourceUri: temporary.uri,
           })
           : materializeTransferredRecoveryPhotoSource({
-            operationId: operation.operationId,
+            fileId,
             sha256: object.sha256,
             originalName,
             sizeBytes: object.sizeBytes,
             sourceUri: temporary.uri,
           });
       } finally {
-        if (temporary.exists) {
+        for (const file of [originalFile, temporary]) {
           try {
-            temporary.delete();
+            if (file?.exists) file.delete();
           } catch {
             // Cache cleanup can be retried on the next import.
           }
@@ -577,10 +643,12 @@ function materializePendingMedia(
 }
 
 export async function exportHouseholdTransferArchive(
+  identity: MobileRequestIdentity,
   pendingOperations: HouseholdTransferPendingOperation[] = [],
   recovery?: HouseholdTransferExportRecovery,
 ): Promise<HouseholdTransferExportResult | null> {
   const nativeFileWriter = NativeModules.HouseholdTransferFileWriter as HouseholdTransferFileWriterModule | undefined;
+  requireTransferSession(identity);
   let directoryUri: string;
   try {
     directoryUri = (await Directory.pickDirectoryAsync(process.env.EXPO_PUBLIC_HOUSEHOLD_TRANSFER_EXPORT_INITIAL_URI)).uri;
@@ -588,11 +656,13 @@ export async function exportHouseholdTransferArchive(
     if (pickerWasCancelled(error)) return null;
     throw error;
   }
+  requireTransferSession(identity);
   const directory = new Directory(directoryUri);
   const staged = recovery?.previousAttempt || pendingOperations.some((operation) => pendingMediaKind(operation.kind))
-    ? await createExportWithPendingMedia(pendingOperations, recovery)
+    ? await createExportWithPendingMedia(identity, pendingOperations, recovery)
     : null;
   const transfer = staged?.transfer ?? await createHouseholdTransferExport({ pendingOperations, pendingMedia: [] });
+  requireTransferSession(identity);
   validateExportSession(transfer);
   const fileName = transferFileName();
   const file = directory.createFile(fileName, "application/json");
@@ -607,7 +677,9 @@ export async function exportHouseholdTransferArchive(
   const digest = createSha256Digest();
   try {
     for (let index = 0; index < transfer.chunkCount; index += 1) {
+      requireTransferSession(identity);
       const chunk = await fetchHouseholdTransferExportChunk(transfer.sessionId, index);
+      requireTransferSession(identity);
       const bytes = base64ToBytes(chunk.bytesBase64);
       const expectedSize = expectedChunkSize(
         transfer.sizeBytes,
@@ -621,6 +693,7 @@ export async function exportHouseholdTransferArchive(
       if (sha256Hex(bytes) !== chunk.sha256) throw new Error(`Transfer export chunk ${index} failed integrity validation`);
       if (contentUriWriter) {
         await contentUriWriter.writeChunk(file.uri, chunk.bytesBase64, index > 0);
+        requireTransferSession(identity);
       } else {
         handle?.writeBytes(bytes);
       }
@@ -644,6 +717,7 @@ export async function exportHouseholdTransferArchive(
 }
 
 async function importStatusForAttempt(
+  identity: MobileRequestIdentity,
   attempt: HouseholdTransferImportAttempt,
   onAttemptChange: (attempt: HouseholdTransferImportAttempt) => Promise<void>,
 ): Promise<HouseholdTransferImportStatus> {
@@ -651,21 +725,25 @@ async function importStatusForAttempt(
     try {
       const status = await fetchHouseholdTransferImport(attempt.sessionId);
       validateImportStatus(status, attempt);
+      if (status.sessionId !== attempt.sessionId) throw new Error("Transfer import session identity changed");
       return status;
     } catch (error) {
       if (!(error instanceof ApiRequestError) || error.status !== 404) throw error;
     }
   }
+  requireTransferSession(identity);
   const status = await createHouseholdTransferImport({
     sizeBytes: attempt.sizeBytes,
     sha256: attempt.sha256,
   });
   validateImportStatus(status, attempt);
+  requireTransferSession(identity);
   await onAttemptChange({ ...attempt, sessionId: status.sessionId });
   return status;
 }
 
 async function newImportAttempt(
+  identity: MobileRequestIdentity,
   onAttemptChange: (attempt: HouseholdTransferImportAttempt) => Promise<void>,
 ): Promise<HouseholdTransferImportAttempt | null> {
   let picked;
@@ -675,6 +753,7 @@ async function newImportAttempt(
     if (pickerWasCancelled(error)) return null;
     throw error;
   }
+  requireTransferSession(identity);
   const file = Array.isArray(picked) ? picked[0] : picked;
   if (!file) return null;
   if (!Number.isSafeInteger(file.size) || file.size <= 0) throw new Error("Transfer archive is empty or unreadable");
@@ -687,6 +766,7 @@ async function newImportAttempt(
       sha256: digest,
       sessionId: null,
     };
+    requireTransferSession(identity);
     await onAttemptChange(attempt);
     return attempt;
   } catch (error) {
@@ -696,12 +776,15 @@ async function newImportAttempt(
 }
 
 export async function importHouseholdTransferArchive(
+  identity: MobileRequestIdentity,
   previousAttempt: HouseholdTransferImportAttempt | null,
   onAttemptChange: (attempt: HouseholdTransferImportAttempt | null) => Promise<void>,
   restorePendingState?: (pendingState: HouseholdTransferPendingState) => Promise<void>,
 ): Promise<HouseholdTransferImportOutcome | null> {
+  requireTransferSession(identity);
+  const access = mobileRequestAccess(identity);
   const resuming = previousAttempt !== null;
-  const attempt = previousAttempt ?? await newImportAttempt(onAttemptChange);
+  const attempt = previousAttempt ?? await newImportAttempt(identity, onAttemptChange);
   if (!attempt) return null;
 
   const file = new File(attempt.fileUri);
@@ -715,20 +798,25 @@ export async function importHouseholdTransferArchive(
     releaseImportArchive(attempt.fileUri);
     throw new Error("The retained transfer archive failed integrity validation");
   }
-  const status = await importStatusForAttempt(attempt, onAttemptChange);
+  requireTransferSession(identity);
+  const status = await importStatusForAttempt(identity, attempt, onAttemptChange);
 
   for (const index of status.missingChunkIndexes) {
     const bytes = readExactChunk(file, index, status.chunkSizeBytes, status.sizeBytes);
+    requireTransferSession(identity);
     const uploaded = await uploadHouseholdTransferImportChunk(status.sessionId, index, bytesToBase64(bytes));
     if (uploaded.index !== index || uploaded.sizeBytes !== bytes.length || uploaded.sha256 !== sha256Hex(bytes)) {
       throw new Error(`Transfer import chunk ${index} failed integrity validation`);
     }
   }
 
+  requireTransferSession(identity);
   const result = await finalizeHouseholdTransferImport(status.sessionId);
+  requireTransferSession(identity);
   if (result.pendingState) {
     if (!restorePendingState) throw new Error("Transfer archive contains pending work but no local restore target is available");
-    const materialized = materializePendingMedia(result.pendingState, result.pendingMedia ?? [], file);
+    if (result.pendingState.memberId !== access.memberId) throw new Error("Transferred pending work belongs to another member");
+    const materialized = materializePendingMedia(access, result.pendingState, result.pendingMedia ?? [], file);
     try {
       await restorePendingState(materialized.pendingState);
     } catch (error) {
@@ -738,7 +826,12 @@ export async function importHouseholdTransferArchive(
   } else if ((result.pendingMedia?.length ?? 0) > 0) {
     throw new Error("Transfer archive contains pending media without pending work");
   }
+  requireTransferSession(identity);
   await onAttemptChange(null);
   releaseImportArchive(attempt.fileUri);
-  return { insertedRecords: result.insertedRecords, existingRecords: result.existingRecords };
+  return {
+    insertedRecords: result.insertedRecords,
+    existingRecords: result.existingRecords,
+    ...(result.legacyStocktakeEvidenceMissing ? { legacyStocktakeEvidenceMissing: true } : {}),
+  };
 }

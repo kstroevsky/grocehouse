@@ -9,6 +9,7 @@
     "test": "node --import tsx --test $(find src -type f -name '*.test.ts' -print | sort)"
   },
   "dependencies": {
+    "@groceries/domain": "workspace:*",
     "zod": "^4.0.0"
   }
 }

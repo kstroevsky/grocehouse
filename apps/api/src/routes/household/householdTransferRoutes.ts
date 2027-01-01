@@ -1,6 +1,6 @@
 import { Readable } from "node:stream";
 import type { FastifyInstance, FastifyRequest } from "fastify";
-import type { Database } from "../../db/client.js";
+import type { Database, DatabaseSession } from "../../db/client.js";
 import type { AccessContext } from "../../household/accessContext.js";
 import {
   HouseholdBackupImportConflictError,
@@ -37,6 +37,7 @@ type ApiError = (statusCode: number, message: string) => Error & { statusCode: n
 interface HouseholdTransferRouteDependencies {
   db: Database;
   accessFor(request: FastifyRequest): AccessContext;
+  recheckAccess(request: FastifyRequest, tx?: DatabaseSession): Promise<void>;
   apiError: ApiError;
   receiptMediaStore: ReceiptMediaStore;
   transferStore: HouseholdTransferStore;
@@ -137,7 +138,7 @@ function transferError(apiError: ApiError, error: unknown): never {
 
 export function registerHouseholdTransferRoutes(
   app: FastifyInstance,
-  { db, accessFor, apiError, receiptMediaStore, transferStore }: HouseholdTransferRouteDependencies,
+  { db, accessFor, recheckAccess, apiError, receiptMediaStore, transferStore }: HouseholdTransferRouteDependencies,
 ): void {
   app.post(
     "/household/transfer/exports",
@@ -162,8 +163,12 @@ export function registerHouseholdTransferRoutes(
           pendingState,
           undefined,
           pendingMedia,
+          undefined,
+          request.signal,
         );
-        return { transfer: await transferStore.createExport(access.householdId, archive) };
+        const transfer = await transferStore.createExport(access.householdId, archive, request.signal);
+        await recheckAccess(request);
+        return { transfer };
       } catch (error) {
         transferError(apiError, error);
       }
@@ -173,7 +178,9 @@ export function registerHouseholdTransferRoutes(
   app.get<{ Params: { sessionId: string } }>("/household/transfer/exports/:sessionId", async (request) => {
     const access = accessFor(request);
     try {
-      return { transfer: await transferStore.exportStatus(access.householdId, request.params.sessionId) };
+      const transfer = await transferStore.exportStatus(access.householdId, request.params.sessionId);
+      await recheckAccess(request);
+      return { transfer };
     } catch (error) {
       transferError(apiError, error);
     }
@@ -189,6 +196,7 @@ export function registerHouseholdTransferRoutes(
           request.params.sessionId,
           chunkIndex(request.params.index),
         );
+        await recheckAccess(request);
         return { chunk: { ...chunk.descriptor, bytesBase64: chunk.buffer.toString("base64") } };
       } catch (error) {
         transferError(apiError, error);
@@ -234,7 +242,7 @@ export function registerHouseholdTransferRoutes(
     async (request) => {
       const access = accessFor(request);
       try {
-        return { transfer: await transferStore.finalizeExportInput(
+        const transfer = await transferStore.finalizeExportInput(
           exportInputScope(access), request.params.sessionId, access.householdId,
           async (archive) => {
             let pendingState;
@@ -252,7 +260,9 @@ export function registerHouseholdTransferRoutes(
               db, receiptMediaStore, access.householdId, pendingState, undefined, pendingMedia, archive,
             );
           },
-        ) };
+        );
+        await recheckAccess(request);
+        return { transfer };
       } catch (error) {
         transferError(apiError, error);
       }
@@ -323,7 +333,9 @@ export function registerHouseholdTransferRoutes(
           if (error instanceof Error) throw apiError(400, error.message);
           throw error;
         }
-        const result = await importHouseholdTransferBackup(db, receiptMediaStore, backup, archive);
+        const result = await importHouseholdTransferBackup(db, receiptMediaStore, backup, {
+          archive, recheckAccess: tx => recheckAccess(request, tx),
+        });
         return {
           result: { ...result, pendingState, pendingMedia },
           summary: householdTransferBackupSummary(backup),
@@ -378,11 +390,22 @@ export function registerHouseholdTransferRoutes(
         if (!object || !(object.bytesBase64 instanceof StagedRetainedMediaPayload)) {
           throw apiError(404, "Pending media not found");
         }
+        await recheckAccess(request);
+        const responseAbort = new AbortController();
+        let responseFinished = false;
+        reply.raw.once("finish", () => {
+          responseFinished = true;
+        });
+        reply.raw.once("close", () => {
+          if (!responseFinished) {
+            responseAbort.abort(new Error("Pending media response was closed before completion"));
+          }
+        });
         return reply
           .type("application/octet-stream")
           .header("content-length", String(payload.sizeBytes))
           .header("cache-control", "no-store")
-          .send(Readable.from(streamStagedRetainedMedia(archive, object.bytesBase64)));
+          .send(Readable.from(streamStagedRetainedMedia(archive, object.bytesBase64, responseAbort.signal)));
       } catch (error) {
         transferError(apiError, error);
       }

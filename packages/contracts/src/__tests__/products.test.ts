@@ -5,9 +5,12 @@ import {
   conversionProvenanceSchema,
   externalProductSearchRequestSchema,
   externalProductImportRequestSchema,
+  manualProductFieldCommandSchema,
   manualProductFieldRequestSchema,
+  globalGtin,
   normalizeGtin,
   productConversionEdgeRequestSchema,
+  productNutritionSchema,
   productUnitPreferencesRequestSchema,
   unitSchema,
   usdaMapRequestSchema,
@@ -117,4 +120,41 @@ test("unit preferences preserve explicit null and product searches normalize inp
   assert.deepEqual(usdaSearchRequestSchema.parse({ query: "  rolled oats  " }), { query: "rolled oats" });
   assert.deepEqual(usdaMapRequestSchema.parse({ fdcId: 123 }), { fdcId: 123 });
   assert.equal(usdaMapRequestSchema.safeParse({ fdcId: 0 }).success, false);
+});
+
+test("global barcode comparison respects carrier, restricted scope, padding and case indicators", () => {
+  assert.equal(globalGtin("04252614", "upc_e"), "042100005264");
+  assert.throws(() => globalGtin("04252614"), /check digit/);
+  assert.throws(() => globalGtin("https://example.test/036000291452"), /barcode/);
+  assert.equal(globalGtin("00036000291452"), "036000291452");
+  assert.equal(globalGtin("20000000000004"), "20000000000004");
+  for (const local of ["2000000000008", "0200000000004", "0400000000008", "200000000004", "22160195"]) {
+    assert.throws(() => globalGtin(local), /retailer-local/);
+    assert.throws(() => globalGtin(local.padStart(14, "0")), /retailer-local/);
+  }
+});
+
+test("nutrition decisions reject duplicate keys and unsupported or unattributed values", () => {
+  const components = ["energyKcal", "proteinG", "fatG", "carbohydrateG"].map(key => ({
+    key, unit: key === "energyKcal" ? "kcal" : "g", per100: null, decision: "missing", sourceIds: [],
+  }));
+  const panel = { basisUnit: null, sources: [], components };
+  assert.equal(productNutritionSchema.safeParse(panel).success, true);
+  for (const change of [{ key: "fatG" }, { unit: "g" }, { per100: 0 }, { per100: 0, decision: "accepted" }]) {
+    assert.equal(productNutritionSchema.safeParse({
+      ...panel, components: [{ ...components[0], ...change }, ...components.slice(1)],
+    }).success, false);
+  }
+});
+
+test("guarded manual nutrition commands require an explicit action and keep omitted keys absent", () => {
+  const edit = { fieldName: "nutriments", eventAt: "2026-12-01T10:00:00Z", operationId: "manual-one",
+    expectedRevision: "a".repeat(64), value: { fat_100g: 0, proteins_100g: "clear", carbohydrates_100g: "unknown" } };
+  assert.deepEqual(manualProductFieldCommandSchema.parse(edit), edit);
+  for (const value of [{}, { fat_100g: null }, { protein: 5 }, { fat_100g: -1 }, { fat_100g: "0" }]) {
+    assert.equal(manualProductFieldCommandSchema.safeParse({ ...edit, value }).success, false);
+  }
+  for (const key of ["eventAt", "expectedRevision", "operationId"]) {
+    assert.equal(manualProductFieldCommandSchema.safeParse({ ...edit, [key]: undefined }).success, false);
+  }
 });

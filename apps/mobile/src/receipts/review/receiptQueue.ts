@@ -8,6 +8,7 @@ import type {
 
 export type ReceiptReviewOperationKind =
   | "receipt_duplicate_review"
+  | "receipt_price_check"
   | "receipt_line_amount"
   | "receipt_line_quantity"
   | "receipt_printed_total"

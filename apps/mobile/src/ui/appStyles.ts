@@ -43,7 +43,7 @@ export const styles = StyleSheet.create({
   reviewLine: { flexDirection: "row", alignItems: "center", gap: 12, backgroundColor: "white", padding: 14, borderRadius: 14, marginBottom: 8 },
   reviewLineWarning: { backgroundColor: "#fff7e6", borderWidth: 1, borderColor: "#e4c47b" },
   warningText: { color: "#7c5b16", fontSize: 13 },
-  amountEditRow: { flexDirection: "row", alignItems: "center", gap: 8, marginTop: 8 },
+  amountEditRow: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, marginTop: 8 },
   amountEditColumn: { flexDirection: "column", alignItems: "stretch", gap: 8, marginTop: 8 },
   amountInput: { minWidth: 84, minHeight: 48, borderWidth: 1, borderColor: "#c9ad70", borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10, backgroundColor: "white", fontSize: 16 },
   identityList: { gap: 10 },

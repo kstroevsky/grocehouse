@@ -118,6 +118,17 @@ export function confirmPurchase(input: ConfirmPurchaseInput, ledger: InMemoryLed
       `Receipt does not reconcile: state=${reconciliation.state}, residual=${reconciliation.residualMinor ?? "unknown"}`,
     );
   }
+  const blockedLines = input.draft.lines
+    .map((line) => ({ line, state: receiptLineApprovalState(input.draft, line) }))
+    .filter(({ state }) => state !== "ready");
+  if (blockedLines.length > 0) {
+    throw new Error(
+      `Receipt contains lines that are not ready for approval: ${blockedLines.map(({ line, state }) => `${line.id} (${state})`).join(", ")}`,
+    );
+  }
+  if (!receiptIntegrityAllowsCompletion(evaluateReceiptIntegrity(input.draft))) {
+    throw new Error("Receipt-level integrity evidence must be resolved before confirmation");
+  }
   const purchaseId = id(input.operationId, "purchase", "root");
   const result = createConfirmation(input, input.draft.lines, purchaseId, input.operationId);
   ledger.confirmationsByOperationId.set(input.operationId, result);

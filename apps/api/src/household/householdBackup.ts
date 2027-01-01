@@ -195,10 +195,39 @@ function referencedProductIds(tables: Record<HouseholdBackupTable, HouseholdBack
   return [...ids].sort();
 }
 
+// V1 predates enrichment_fields.household_id. Private providers can only
+// be restored to the household owning the archive, never as public facts.
+export function backupFieldOwner(row: HouseholdBackupRow, householdId: string): string | null {
+  if (row.provider === "keenable") throw backupError("Unreviewed web content cannot be imported");
+  if (row.provider === "manual") {
+    if (row.provider_record_id !== householdId) throw backupError("Manual correction belongs to another household");
+    return householdId;
+  }
+  if (row.provider === "stocktake_label" || row.provider === "usda_fooddata_central") {
+    const expected = row.provider === "stocktake_label"
+      ? householdScopedId("enrichment:label", householdId, `${row.product_id}:${row.field_name}:${row.provider_record_id}`)
+      : householdScopedId("enrichment:usda:reference", householdId, `${row.product_id}:${row.field_name}`);
+    if (row.id !== expected) throw backupError("Package or USDA evidence has no verified household. Export a fresh backup.");
+    return householdId;
+  }
+  if (row.user_override) throw backupError("Product correction is missing its household");
+  return null;
+}
+
+const ownedField = `(
+  (e.household_id=$1 AND e.provider IN ('manual','stocktake_label','usda_fooddata_central'))
+  OR (e.household_id IS NULL AND e.provider='manual' AND e.provider_record_id=$1)
+)`;
+const exportableFields = `${ownedField} OR (e.household_id IS NULL AND NOT e.user_override
+  AND e.provider NOT IN ('keenable','manual','stocktake_label','usda_fooddata_central'))`;
+const foundProducts = " UNION SELECT product_id FROM stocktake_found_items WHERE household_id=$1 AND product_id IS NOT NULL";
+const householdProductFacts = `SELECT product_id FROM enrichment_fields e WHERE ${ownedField}`;
+
 export async function exportHouseholdBackupSnapshot(
   db: DatabaseSession,
   householdId: string,
   exportedAt: Date,
+  includeFoundProducts = false,
 ): Promise<HouseholdBackupV1> {
   const tables = blankTables();
   for (const query of TABLE_QUERIES) {
@@ -210,7 +239,7 @@ export async function exportHouseholdBackupSnapshot(
   const productResult = await db.query<{ data: HouseholdBackupRow }>(
     `SELECT to_jsonb(p) AS data
        FROM products p
-      WHERE p.owner_household_id=$1 OR p.id=ANY($2::text[])
+      WHERE p.owner_household_id=$1 OR (p.owner_household_id IS NULL AND (p.id=ANY($2::text[]) OR p.id IN (${householdProductFacts}${includeFoundProducts ? foundProducts : ""})))
       ORDER BY p.id`,
     [householdId, productIds],
   );
@@ -220,9 +249,9 @@ export async function exportHouseholdBackupSnapshot(
   const enrichmentResult = await db.query<{ data: HouseholdBackupRow }>(
     `SELECT to_jsonb(e) AS data
        FROM enrichment_fields e
-      WHERE e.product_id=ANY($1::text[])
+      WHERE (${exportableFields}) AND e.product_id=ANY($2::text[])
       ORDER BY e.id`,
-    [includedProductIds],
+    [householdId, includedProductIds],
   );
   tables.enrichment_fields = enrichmentResult.rows.map((row) => projectHouseholdBackupV1Row("enrichment_fields", row.data));
 
@@ -248,6 +277,8 @@ export async function exportHouseholdBackup(
 ): Promise<HouseholdBackupV1> {
   return db.transaction(async (tx) => {
     await tx.exec("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ");
+    const departed = await tx.query("SELECT 1 FROM household_departures WHERE household_id=$1 LIMIT 1", [householdId]);
+    if (departed.rows.length) throw Object.assign(new Error("Use V7 household transfer to preserve departed members"), { statusCode: 409 });
     return exportHouseholdBackupSnapshot(tx, householdId, exportedAt);
   });
 }
@@ -265,23 +296,23 @@ function streamingTableSql(table: HouseholdBackupTable, productReferenceTable: s
     return `SELECT to_jsonb(p) AS data
               FROM products p
              WHERE p.owner_household_id=$1
-                OR EXISTS (
+                OR (p.owner_household_id IS NULL AND EXISTS (
                      SELECT 1 FROM ${productReferenceTable} refs WHERE refs.product_id=p.id
-                   )
+                   ))
              ORDER BY p.id`;
   }
   if (table === "enrichment_fields") {
     return `SELECT to_jsonb(e) AS data
               FROM enrichment_fields e
-             WHERE EXISTS (
+             WHERE (${exportableFields}) AND EXISTS (
                      SELECT 1
                        FROM products p
                       WHERE p.id=e.product_id
                         AND (
                           p.owner_household_id=$1
-                          OR EXISTS (
+                          OR (p.owner_household_id IS NULL AND EXISTS (
                                SELECT 1 FROM ${productReferenceTable} refs WHERE refs.product_id=p.id
-                             )
+                             ))
                         )
                    )
              ORDER BY e.id`;
@@ -324,20 +355,26 @@ function productReferenceSql(): string {
 export async function openHouseholdBackupStreamSnapshot(
   db: DatabaseSession,
   householdId: string,
+  signal?: AbortSignal,
+  includeFoundProducts = false,
 ): Promise<HouseholdBackupStreamSnapshot> {
+  signal?.throwIfAborted();
   if (!db.openCursor) throw new Error("Database session does not support streaming cursors");
 
   const productReferenceTable = `household_backup_product_ids_${++nextProductReferenceTableId}`;
   const cursors = {} as Record<HouseholdBackupTable, DatabaseCursor<{ data: HouseholdBackupRow }>>;
   let temporaryTableCreated = false;
   try {
+    signal?.throwIfAborted();
     await db.exec(`CREATE TEMP TABLE ${productReferenceTable} (product_id text PRIMARY KEY) ON COMMIT DROP`);
     temporaryTableCreated = true;
+    signal?.throwIfAborted();
     await db.query(
       `INSERT INTO ${productReferenceTable}(product_id)
-       SELECT DISTINCT product_id FROM (${productReferenceSql()}) referenced_products`,
+       SELECT DISTINCT product_id FROM (${productReferenceSql()}) referenced_products UNION ${householdProductFacts}${includeFoundProducts ? foundProducts : ""}`,
       [householdId],
     );
+    signal?.throwIfAborted();
 
     const countSql = HOUSEHOLD_BACKUP_TABLES.map((table) => `
       SELECT '${table}' AS table_name, COUNT(*)::text AS count
@@ -347,6 +384,7 @@ export async function openHouseholdBackupStreamSnapshot(
       countSql,
       [householdId],
     );
+    signal?.throwIfAborted();
     const recordCounts = Object.fromEntries(HOUSEHOLD_BACKUP_TABLES.map((table) => [table, 0])) as Record<
       HouseholdBackupTable,
       number
@@ -364,11 +402,13 @@ export async function openHouseholdBackupStreamSnapshot(
     if (recordCounts.households !== 1) throw new Error(`Household ${householdId} was not found`);
 
     for (const table of HOUSEHOLD_BACKUP_TABLES) {
+      signal?.throwIfAborted();
       cursors[table] = await db.openCursor<{ data: HouseholdBackupRow }>(
         streamingTableSql(table, productReferenceTable),
         [householdId],
-        { batchSize: 64, hold: true },
+        { batchSize: 64 },
       );
+      signal?.throwIfAborted();
     }
 
     let closePromise: Promise<void> | undefined;
@@ -570,6 +610,23 @@ function validateReferences(backup: HouseholdBackupV1): void {
   }
 
   const sourceIds = rowIds(tables.receipt_sources, "id", "receipt_sources");
+  const sources = new Map(tables.receipt_sources.map(row => [row.id, row]));
+  for (const source of tables.receipt_sources) {
+    if (source.kind === "image-derivative" && sources.get(`original:${source.id}`)?.kind !== "heic-original") {
+      throw backupError("Receipt derivative is missing its original");
+    }
+    if (source.kind === "heic-original") {
+      const id = String(source.id);
+      const parent = sources.get(id.slice("original:".length));
+      if (!id.startsWith("original:") || parent?.kind !== "image-derivative"
+        || source.media_content_type !== "image/heic" || source.sha256 === parent.sha256) {
+        throw backupError("Receipt original has no valid processing image");
+      }
+    }
+  }
+  for (const row of [...tables.receipt_drafts, ...tables.receipt_intakes]) {
+    if (sources.get(row.source_id)?.kind === "heic-original") throw backupError("Original cannot be used as processing image");
+  }
   const draftIds = rowIds(tables.receipt_drafts, "id", "receipt_drafts");
   const intakeIds = rowIds(tables.receipt_intakes, "id", "receipt_intakes");
   const purchaseIds = rowIds(tables.purchases, "id", "purchases");
@@ -616,9 +673,10 @@ function validateReferences(backup: HouseholdBackupV1): void {
     assertReference(row, "purchase_line_id", purchaseLineIds, `stock_movements[${index}]`, true);
     assertReference(row, "reverses_movement_id", movementIds, `stock_movements[${index}]`, true);
   });
-  tables.enrichment_fields.forEach((row, index) =>
-    assertReference(row, "product_id", productIds, `enrichment_fields[${index}]`),
-  );
+  tables.enrichment_fields.forEach((row, index) => {
+    assertReference(row, "product_id", productIds, `enrichment_fields[${index}]`);
+    backupFieldOwner(row, householdId);
+  });
   tables.product_alias_rejections.forEach((row, index) => {
     assertReference(row, "source_draft_id", draftIds, `product_alias_rejections[${index}]`, true);
     assertReference(row, "source_line_id", lineCandidateIds, `product_alias_rejections[${index}]`, true);

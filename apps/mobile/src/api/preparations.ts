@@ -23,6 +23,7 @@ export interface PreparedDishSummary {
 }
 
 export interface PreparedDishDetail extends PreparedDishSummary {
+  formerMembers?: Array<{ memberId: string; displayName: string }>;
   meals: Array<{
     mealId: string;
     quantity: number;

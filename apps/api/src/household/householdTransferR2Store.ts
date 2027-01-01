@@ -6,9 +6,8 @@ import {
   descriptor,
   expectedChunkSize,
   HOUSEHOLD_TRANSFER_CHUNK_SIZE_BYTES,
-  HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES,
+  assertTransferSizeLimit,
   HOUSEHOLD_TRANSFER_SESSION_TTL_MS,
-  HouseholdTransferArchiveTooLargeError,
   HouseholdTransferSessionConflictError,
   HouseholdTransferSessionNotFoundError,
   HouseholdTransferSessionValidationError,
@@ -26,7 +25,11 @@ import {
 /** A private R2 bucket reserved for temporary household transfer sessions. */
 export interface R2HouseholdTransferBucket {
   put(key: string, value: Uint8Array, options: { onlyIf: Headers }): Promise<unknown>;
-  get(key: string): Promise<{ size: number; arrayBuffer(): Promise<ArrayBuffer> } | null>;
+  get(key: string): Promise<{
+    size: number;
+    arrayBuffer(): Promise<ArrayBuffer>;
+    body: ReadableStream<Uint8Array>;
+  } | null>;
   list(options: { prefix: string; cursor?: string }): Promise<{
     objects: { key: string }[];
     truncated: boolean;
@@ -38,6 +41,50 @@ export interface R2HouseholdTransferBucket {
 const metadataKey = (sessionId: string) => `${sessionId}/session.json`;
 const chunksPrefix = (sessionId: string) => `${sessionId}/chunks/`;
 const chunkKey = (sessionId: string, index: number) => `${chunksPrefix(sessionId)}${index}.part`;
+
+async function getObject(
+  bucket: R2HouseholdTransferBucket,
+  key: string,
+  signal?: AbortSignal,
+): Promise<Awaited<ReturnType<R2HouseholdTransferBucket["get"]>>> {
+  if (!signal) return bucket.get(key);
+  signal.throwIfAborted();
+
+  // R2Bucket.get() has no AbortSignal option. Stop waiting for the lookup when
+  // its consumer disconnects, and dispose the body if the lookup resolves late.
+  const pending = bucket.get(key);
+  let removeAbortListener: (() => void) | undefined;
+  const aborted = new Promise<never>((_resolve, reject) => {
+    const onAbort = () => reject(signal.reason ?? new Error("R2 object lookup was aborted"));
+    removeAbortListener = () => signal.removeEventListener("abort", onAbort);
+    signal.addEventListener("abort", onAbort, { once: true });
+    if (signal.aborted) onAbort();
+  });
+
+  let object: Awaited<ReturnType<R2HouseholdTransferBucket["get"]>> | undefined;
+  let received = false;
+  try {
+    object = await Promise.race([pending, aborted]);
+    received = true;
+    signal.throwIfAborted();
+    return object;
+  } catch (error) {
+    if (signal.aborted) {
+      if (received) {
+        await object?.body.cancel(signal.reason).catch(() => undefined);
+      } else {
+        void pending.then(
+          (lateObject) => lateObject?.body.cancel(signal.reason).catch(() => undefined),
+          () => undefined,
+        );
+      }
+      throw signal.reason ?? error;
+    }
+    throw error;
+  } finally {
+    removeAbortListener?.();
+  }
+}
 
 // The precondition and write are one atomic R2 operation. A null result means
 // the existing object won the race; never replace it with a later retry.
@@ -74,17 +121,55 @@ export function createR2HouseholdTransferStore(
     }
   }
 
-  async function readChunk(metadata: HouseholdTransferSessionMetadata, index: number): Promise<Buffer> {
+  async function readChunk(
+    metadata: HouseholdTransferSessionMetadata,
+    index: number,
+    signal?: AbortSignal,
+  ): Promise<Buffer> {
+    signal?.throwIfAborted();
     const size = expectedChunkSize(metadata, index);
-    const object = await bucket.get(chunkKey(metadata.sessionId, index));
+    const object = await getObject(bucket, chunkKey(metadata.sessionId, index), signal);
     if (!object || object.size !== size) {
+      await object?.body.cancel().catch(() => undefined);
       throw new HouseholdTransferSessionValidationError(`Transfer chunk ${index} has an invalid staged size`);
     }
-    const bytes = Buffer.from(await object.arrayBuffer());
-    if (bytes.length !== size) {
+
+    // R2ObjectBody.arrayBuffer() cannot be interrupted. Consume its body stream
+    // directly so a disconnected response can cancel the object transfer.
+    const reader = object.body.getReader();
+    const chunks: Buffer[] = [];
+    let bytesRead = 0;
+    let completed = false;
+    let abort: (() => void) | undefined;
+    try {
+      if (signal) {
+        abort = () => { void reader.cancel(signal.reason).catch(() => undefined); };
+        signal.addEventListener("abort", abort, { once: true });
+        if (signal.aborted) abort();
+      }
+      while (true) {
+        signal?.throwIfAborted();
+        const next = await reader.read();
+        if (next.done) {
+          completed = true;
+          break;
+        }
+        bytesRead += next.value.byteLength;
+        if (bytesRead > size) {
+          throw new HouseholdTransferSessionValidationError(`Transfer chunk ${index} has an invalid staged size`);
+        }
+        chunks.push(Buffer.from(next.value));
+      }
+    } finally {
+      if (signal && abort) signal.removeEventListener("abort", abort);
+      if (!completed) await reader.cancel().catch(() => undefined);
+      reader.releaseLock();
+    }
+    signal?.throwIfAborted();
+    if (bytesRead !== size) {
       throw new HouseholdTransferSessionValidationError(`Transfer chunk ${index} has an invalid staged size`);
     }
-    return bytes;
+    return Buffer.concat(chunks, bytesRead);
   }
 
   async function importStatusFor(metadata: HouseholdTransferSessionMetadata) {
@@ -110,11 +195,12 @@ export function createR2HouseholdTransferStore(
   async function openImport(householdId: string, sessionId: string) {
     const metadata = await loadSession(householdId, sessionId, "import");
     const status = await importStatusFor(metadata);
-    return createImportReader(metadata, status, (index) => readChunk(metadata, index));
+    return createImportReader(metadata, status, (index, signal) => readChunk(metadata, index, signal));
   }
 
   const store: HouseholdTransferStore = {
-    async createExport(householdId, archive) {
+    async createExport(householdId, archive, signal) {
+      signal?.throwIfAborted();
       const sessionId = randomUUID();
       const hash = createHash("sha256");
       const stagedKeys: string[] = [];
@@ -124,34 +210,33 @@ export function createR2HouseholdTransferStore(
       let publicationAttempted = false;
       let uncertainChunkKey: string | undefined;
       async function flush() {
+        signal?.throwIfAborted();
         const key = chunkKey(sessionId, stagedKeys.length);
-        let stored: boolean;
-        try {
-          stored = await putNew(bucket, key, chunk.subarray(0, used));
-        } catch (error) {
-          // A failed response may follow a successful remote write. Include
-          // this key in cleanup while the session metadata is unpublished.
-          uncertainChunkKey = key;
-          throw error;
-        }
+        // A failed PUT response can be ambiguous. Track its key before issuing
+        // the request and do not clean it up until the PUT has settled.
+        uncertainChunkKey = key;
+        const stored = await putNew(bucket, key, chunk.subarray(0, used));
         if (!stored) {
+          // A definite conditional-write conflict belongs to another
+          // operation. Never include that key in cleanup.
+          uncertainChunkKey = undefined;
+          signal?.throwIfAborted();
           throw new HouseholdTransferSessionConflictError("Transfer export chunk already exists");
         }
         stagedKeys.push(key);
         uncertainChunkKey = undefined;
+        signal?.throwIfAborted();
         chunk = Buffer.allocUnsafe(HOUSEHOLD_TRANSFER_CHUNK_SIZE_BYTES);
         used = 0;
       }
       try {
         for await (const part of Buffer.isBuffer(archive) ? [archive] : archive) {
+          signal?.throwIfAborted();
           sizeBytes += part.length;
-          if (sizeBytes > HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES) {
-            throw new HouseholdTransferArchiveTooLargeError(
-              `Transfer archive exceeds the ${HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES} byte staging limit`,
-            );
-          }
+          assertTransferSizeLimit(sizeBytes);
           hash.update(part);
           for (let offset = 0; offset < part.length;) {
+            signal?.throwIfAborted();
             const length = Math.min(part.length - offset, chunk.length - used);
             part.copy(chunk, used, offset, offset + length);
             used += length;
@@ -160,9 +245,11 @@ export function createR2HouseholdTransferStore(
           }
         }
         if (used > 0) await flush();
+        signal?.throwIfAborted();
         const metadata = createTransferMetadata(sessionId, "export", householdId, sizeBytes, hash.digest("hex"), now(), ttlMs);
         // If publication has an ambiguous result, preserve the chunks. A bucket
         // lifecycle rule reclaims them without risking a published broken session.
+        signal?.throwIfAborted();
         publicationAttempted = true;
         await publish(metadata);
         return descriptor(metadata);

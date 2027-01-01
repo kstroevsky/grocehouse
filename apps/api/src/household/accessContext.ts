@@ -14,6 +14,7 @@ export interface AccessContext {
 interface RequestAccessOptions {
   allowLegacyAccess?: boolean;
   requireAuthenticatedSession?: boolean;
+  lockForWrite?: boolean;
 }
 
 export interface RequestAccessHeaders {
@@ -39,9 +40,9 @@ export async function requireAccessFromHeaders(
   const authorization = headerValue(headers.authorization);
   const sessionToken = householdSessionBearerToken(headers.authorization);
   if (sessionToken) {
-    const sessionAccess = await resolveHouseholdSession(db, sessionToken);
+    const sessionAccess = await resolveHouseholdSession(db, sessionToken, options.lockForWrite);
     if (!sessionAccess) throw apiError(401, "Authenticated session is invalid or expired");
-    return sessionAccess;
+    return { householdId: sessionAccess.householdId, memberId: sessionAccess.memberId };
   }
   if (options.requireAuthenticatedSession) {
     throw apiError(401, authorization ? "Authenticated session is invalid" : "Authenticated session is required");
@@ -62,7 +63,7 @@ export async function requireAccessFromHeaders(
   };
   const membership = await db.query<{ household_id: string } & Record<string, unknown>>(
     `SELECT household_id
-       FROM household_memberships
+       FROM active_household_memberships
       WHERE household_id=$1 AND member_id=$2`,
     [access.householdId, access.memberId],
   );

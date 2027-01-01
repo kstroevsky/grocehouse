@@ -197,7 +197,7 @@ test("barcode lookup applies the replayed draft and exact product result", async
     },
   });
 
-  await createReceiptReviewWorkflow(h.runtime).lookupProductBarcode(line(), "12345670", "upc_e");
+  await createReceiptReviewWorkflow(h.runtime).lookupProductBarcode(line(), "04252614", "upc_e");
 
   assert.equal(h.updatedDrafts.length, 1);
   assert.equal(h.productDetails[0]?.product.id, "gtin-product");
@@ -603,4 +603,47 @@ test("quantity correction rejects a stale editor revision before queueing", asyn
   }]);
   assert.equal(h.updatedDrafts.length, 1);
   assert.deepEqual(h.messages, ["Corrected quantity for MILK"]);
+});
+
+test("the pending amount edit keeps the explicit deposit decision and revision", async () => {
+  const h = harness();
+  await createReceiptReviewWorkflow(h.runtime).saveReviewedAmount({ ...line(), role: "other" }, 50, 0, "deposit");
+  assert.deepEqual(h.reviewCalls, [{
+    kind: "receipt_line_amount",
+    payload: { draftId: "draft-a", lineId: "line-a", paidMinor: 50, textEntryCharacters: 0,
+      reviewRevision: 2, reviewedRole: "deposit" },
+  }]);
+});
+
+test("one-item review queues a single revision-bound command and preserves the verified price", async () => {
+  const h = harness();
+  const workflow = createReceiptReviewWorkflow(h.runtime);
+  const correction = { acquisitionQuantity: { value: 1, unit: "piece" as const }, packageQuantity: null, verifiedPaidMinor: 169 };
+  await assert.rejects(workflow.saveReviewedQuantity(line(), correction, 1), /Receipt changed while editing/);
+  await workflow.saveReviewedQuantity(line(), correction, 2);
+  assert.deepEqual(h.reviewCalls, [{
+    kind: "receipt_line_quantity",
+    payload: { draftId: "draft-a", lineId: "line-a", ...correction, reviewRevision: 2 },
+  }]);
+  assert.deepEqual(h.messages, ["Reviewed one item and amount for MILK"]);
+});
+
+test("price checks require the same active draft and revision before queueing", async () => {
+  const h = harness();
+  const workflow = createReceiptReviewWorkflow(h.runtime);
+  const command = { draftId: "draft-a", reviewRevision: 2, role: "stock" as const, paidMinor: 100, lineIds: ["one", "three"] };
+  await assert.rejects(workflow.verifyPrices({ ...command, draftId: "other" }), /Receipt changed/);
+  await assert.rejects(workflow.verifyPrices({ ...command, reviewRevision: 1 }), /Receipt changed/);
+  assert.deepEqual(h.reviewCalls, []);
+  await workflow.verifyPrices(command);
+  assert.deepEqual(h.reviewCalls, [{ kind: "receipt_price_check", payload: command }]);
+  assert.equal(h.updatedDrafts[0]?.reviewRevision, 3);
+});
+
+test("a retailer-local scan leaves manual review available without queuing a lookup", async () => {
+  const h = harness();
+  await assert.rejects(createReceiptReviewWorkflow(h.runtime).lookupProductBarcode(line(), "22160195"), /retailer-local/);
+  assert.deepEqual(h.lookupCalls, []);
+  assert.deepEqual(h.updatedDrafts, []);
+  assert.deepEqual(h.matchingLineIds, []);
 });

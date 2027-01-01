@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -9,12 +10,15 @@ import Fastify, { type FastifyInstance } from "fastify";
 import { receiptLineApprovalState, type ReceiptDraft } from "@groceries/domain";
 import { edekaReceipt } from "@groceries/testing";
 import type { Database } from "../../db/client.js";
+import { issueHouseholdSession, revokeHouseholdSession } from "../../household/sessionAccess.js";
+import { LEGACY_HOUSEHOLD_ID, LEGACY_MEMBER_ID } from "../../household/accessContext.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import { buildReceiptDraftFromVisionResult } from "../../ocr/receiptOcr.js";
 import { registerP1Routes, type ReceiptExtractionStrategy } from "../../p1.js";
 import { createNodeP1RouteDependencies } from "../../p1NodeDependencies.js";
 import { pngUploadBytes } from "../../testing/receiptImageFixtures.js";
 import { createLocalReceiptMediaStore } from "../receiptMediaStore.js";
+import { RECEIPT_EXTRACTION_STALE_AFTER_MS } from "../receiptExtraction.js";
 
 type ReceiptExtractor = (image: Buffer, draftId: string) => Promise<ReceiptDraft>;
 
@@ -187,6 +191,265 @@ test("valid empty extraction falls back to a second durable extraction attempt",
   }
 });
 
+test("successful primary receipt extraction does not invoke the remote fallback", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
+  let fallbackCalls = 0;
+  const primary: ReceiptExtractor = async (_image, draftId) => testDraft(draftId);
+  const fallback: ReceiptExtractor = async () => {
+    fallbackCalls += 1;
+    throw new Error("remote fallback must not run after successful local extraction");
+  };
+  const app = await createApp(
+    db,
+    mediaRoot,
+    primary,
+    "test-primary-success-process",
+    [{
+      extractor: fallback,
+      identity: { provider: "remote-receipt", parserVersion: "remote-parser-v1" },
+    }],
+  );
+
+  try {
+    const response = await uploadImage(app, "primary-success-intake-001", pngUploadBytes("local OCR succeeds"));
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(response.json<{ draft: ReceiptDraft }>().draft.parser.provider, "test-ocr");
+    assert.equal(fallbackCalls, 0);
+
+    const attempts = await db.query<{ state: string; provider: string; parser_version: string } & Record<string, unknown>>(
+      `SELECT state, provider, parser_version
+         FROM receipt_extraction_attempts
+        WHERE intake_id=(SELECT id FROM receipt_intakes WHERE client_intake_id=$1)
+        ORDER BY attempt_number`,
+      ["primary-success-intake-001"],
+    );
+    assert.deepEqual(attempts.rows, [{
+      state: "completed",
+      provider: "test-ocr",
+      parser_version: "test-parser-v1",
+    }]);
+  } finally {
+    await app.close();
+    await db.close();
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("Node remote receipt inference retries a failed request and persists the configured parser provenance", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-node-remote-receipt-test-"));
+  const bytes = pngUploadBytes("node remote receipt intake");
+  const requestBodies: Buffer[] = [];
+  let requestCount = 0;
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+    request.on("end", () => {
+      requestBodies.push(Buffer.concat(chunks));
+      requestCount += 1;
+      if (requestCount === 1) {
+        response.writeHead(503, { "Content-Type": "text/plain" });
+        response.end("temporary inference outage");
+        return;
+      }
+
+      const draftId = String(request.headers["x-grocehouse-receipt-draft-id"] ?? "");
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({
+        ...testDraft(draftId),
+        parser: { provider: "node-remote-receipt", version: "node-parser-v1" },
+      }));
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+
+  const app = Fastify({ logger: false });
+  const intakeId = "node-remote-retry-intake-001";
+  await app.register(multipart, { limits: { files: 1, fileSize: 1024 * 1024 } });
+  registerP1Routes(app, db, createNodeP1RouteDependencies({
+    receiptMediaStore: createLocalReceiptMediaStore(mediaRoot),
+  }, {
+    RECEIPT_INFERENCE_ENDPOINT: `http://127.0.0.1:${address.port}/receipts/extract`,
+    RECEIPT_INFERENCE_TOKEN: "node-remote-test-token",
+    RECEIPT_INFERENCE_PROVIDER: "node-remote-receipt",
+    RECEIPT_INFERENCE_MODEL: "node-vision-model",
+    RECEIPT_INFERENCE_PARSER_VERSION: "node-parser-v1",
+    RECEIPT_INFERENCE_TIMEOUT_MS: "5000",
+  }, "linux"));
+  await app.ready();
+
+  try {
+    const failed = await uploadImage(app, intakeId, bytes);
+    assert.equal(failed.statusCode, 422, failed.body);
+
+    const failedIntake = await db.query<{
+      state: string;
+      attempt_count: number | string;
+    } & Record<string, unknown>>(
+      "SELECT state, attempt_count FROM receipt_intakes WHERE client_intake_id=$1",
+      [intakeId],
+    );
+    assert.equal(failedIntake.rows[0]?.state, "failed");
+    assert.equal(Number(failedIntake.rows[0]?.attempt_count), 1);
+
+    const retried = await app.inject({ method: "POST", url: `/receipt-intakes/${intakeId}/retry` });
+    assert.equal(retried.statusCode, 200, retried.body);
+    const draft = retried.json<{ draft: ReceiptDraft }>().draft;
+    assert.equal(draft.parser.provider, "node-remote-receipt");
+    assert.equal(draft.parser.version, "node-parser-v1");
+    assert.ok(draft.lines.length > 0);
+    assert.equal(requestCount, 2);
+    assert.deepEqual(requestBodies, [bytes, bytes]);
+
+    const completedIntake = await db.query<{
+      state: string;
+      attempt_count: number | string;
+    } & Record<string, unknown>>(
+      "SELECT state, attempt_count FROM receipt_intakes WHERE client_intake_id=$1",
+      [intakeId],
+    );
+    assert.equal(completedIntake.rows[0]?.state, "completed");
+    assert.equal(Number(completedIntake.rows[0]?.attempt_count), 2);
+
+    const attempts = await db.query<{
+      attempt_number: number | string;
+      state: string;
+      provider: string | null;
+      provider_model: string | null;
+      parser_version: string | null;
+    } & Record<string, unknown>>(
+      `SELECT attempt_number, state, provider, provider_model, parser_version
+         FROM receipt_extraction_attempts
+        WHERE intake_id=(SELECT id FROM receipt_intakes WHERE client_intake_id=$1)
+        ORDER BY attempt_number`,
+      [intakeId],
+    );
+    assert.deepEqual(attempts.rows.map((attempt) => [
+      Number(attempt.attempt_number),
+      attempt.state,
+      attempt.provider,
+      attempt.provider_model,
+      attempt.parser_version,
+    ]), [
+      [1, "failed", "node-remote-receipt", "node-vision-model", "node-parser-v1"],
+      [2, "completed", "node-remote-receipt", "node-vision-model", "node-parser-v1"],
+    ]);
+
+    const persistedDraft = await db.query<{
+      parser_provider: string;
+      parser_version: string;
+    } & Record<string, unknown>>(
+      "SELECT parser_provider, parser_version FROM receipt_drafts WHERE id=$1",
+      [draft.id],
+    );
+    assert.deepEqual(persistedDraft.rows[0], {
+      parser_provider: "node-remote-receipt",
+      parser_version: "node-parser-v1",
+    });
+  } finally {
+    await app.close();
+    await db.close();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+// The Darwin configuration is explicit below. Vision rejects invalid image bytes
+// on macOS and reports an unavailable provider elsewhere. Both must fall back.
+test("Darwin receipt configuration falls back to remote inference when local OCR fails", async () => {
+  const db = await createTestDatabase();
+  const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-macos-receipt-fallback-test-"));
+  const bytes = pngUploadBytes("image bytes that local Vision cannot decode");
+  let remoteRequestCount = 0;
+  const server = createServer((request, response) => {
+    const chunks: Buffer[] = [];
+    request.on("data", (chunk: Buffer) => chunks.push(Buffer.from(chunk)));
+    request.on("end", () => {
+      remoteRequestCount += 1;
+      const draftId = String(request.headers["x-grocehouse-receipt-draft-id"] ?? "");
+      response.writeHead(200, { "Content-Type": "application/json" });
+      response.end(JSON.stringify({
+        ...testDraft(draftId),
+        parser: { provider: "node-remote-receipt", version: "node-parser-v1" },
+      }));
+    });
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const address = server.address();
+  assert.ok(address && typeof address !== "string");
+
+  const app = Fastify({ logger: false });
+  const intakeId = "macos-remote-fallback-intake-001";
+  await app.register(multipart, { limits: { files: 1, fileSize: 1024 * 1024 } });
+  registerP1Routes(app, db, createNodeP1RouteDependencies({
+    receiptMediaStore: createLocalReceiptMediaStore(mediaRoot),
+  }, {
+    RECEIPT_INFERENCE_ENDPOINT: `http://127.0.0.1:${address.port}/receipts/extract`,
+    RECEIPT_INFERENCE_PROVIDER: "node-remote-receipt",
+    RECEIPT_INFERENCE_MODEL: "node-vision-model",
+    RECEIPT_INFERENCE_PARSER_VERSION: "node-parser-v1",
+    RECEIPT_INFERENCE_TIMEOUT_MS: "5000",
+  }, "darwin"));
+  await app.ready();
+
+  try {
+    const response = await uploadImage(app, intakeId, bytes);
+    assert.equal(response.statusCode, 200, response.body);
+    const draft = response.json<{ draft: ReceiptDraft }>().draft;
+    assert.equal(draft.parser.provider, "node-remote-receipt");
+    assert.equal(draft.parser.version, "node-parser-v1");
+    assert.equal(remoteRequestCount, 1);
+
+    const attempts = await db.query<{
+      attempt_number: number | string;
+      state: string;
+      provider: string | null;
+      parser_version: string | null;
+    } & Record<string, unknown>>(
+      `SELECT attempt_number, state, provider, parser_version
+         FROM receipt_extraction_attempts
+        WHERE intake_id=(SELECT id FROM receipt_intakes WHERE client_intake_id=$1)
+        ORDER BY attempt_number`,
+      [intakeId],
+    );
+    assert.deepEqual(attempts.rows.map((attempt) => [
+      Number(attempt.attempt_number),
+      attempt.state,
+      attempt.provider,
+      attempt.parser_version,
+    ]), [
+      [1, "failed", "vision-macos", "p1-ordered-columns-v5"],
+      [2, "completed", "node-remote-receipt", "node-parser-v1"],
+    ]);
+
+    const persistedDraft = await db.query<{
+      parser_provider: string;
+      parser_version: string;
+    } & Record<string, unknown>>(
+      "SELECT parser_provider, parser_version FROM receipt_drafts WHERE id=$1",
+      [draft.id],
+    );
+    assert.deepEqual(persistedDraft.rows[0], {
+      parser_provider: "node-remote-receipt",
+      parser_version: "node-parser-v1",
+    });
+  } finally {
+    await app.close();
+    await db.close();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
 test("draft integrity checks follow reviewed line corrections", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
@@ -225,51 +488,50 @@ test("draft integrity checks follow reviewed line corrections", async () => {
   }
 });
 
-test("incomplete OCR draft persists into editable review with its inferred line", async () => {
+test("incomplete OCR amount keeps the retained intake recoverable without inventing a printed price", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-receipt-media-test-"));
   const app = await createApp(db, mediaRoot, async (_imagePath, draftId) => incompleteVisionDraft(draftId));
 
   try {
+    const intakeId = "incomplete-review-intake-001";
     const created = await uploadImage(
       app,
-      "incomplete-review-intake-001",
+      intakeId,
       pngUploadBytes("receipt with one incomplete OCR amount"),
     );
-    assert.equal(created.statusCode, 200, created.body);
-    const draft = created.json<{ draft: ReceiptDraft }>().draft;
-    assert.equal(draft.printedTotal!.minor, 500);
+    assert.equal(created.statusCode, 422, created.body);
 
-    const bread = draft.lines.find((line) => line.rawText === "BROT");
-    const milk = draft.lines.find((line) => line.rawText === "MILCH");
-    assert.ok(milk);
-    assert.ok(bread);
-    assert.equal(bread.paidAmount.minor, 300);
-    assert.equal(bread.confidence, 0.3);
-    assert.equal(receiptLineApprovalState(draft, milk), "ready");
-    assert.equal(receiptLineApprovalState(draft, bread), "requires_review");
-
-    const reloaded = await app.inject({
-      method: "GET",
-      url: `/receipt-drafts/${encodeURIComponent(draft.id)}`,
-    });
-    assert.equal(reloaded.statusCode, 200, reloaded.body);
-    const persisted = reloaded.json<{ draft: ReceiptDraft }>().draft;
-    const persistedBread = persisted.lines.find((line) => line.rawText === "BROT");
-    assert.ok(persistedBread);
-    assert.equal(persistedBread.paidAmount.minor, 300);
-    assert.equal(persistedBread.confidence, 0.3);
-
-    const reviewed = await app.inject({
-      method: "PATCH",
-      url: `/receipt-drafts/${encodeURIComponent(draft.id)}/lines/${encodeURIComponent(persistedBread.id)}`,
-      payload: { paidMinor: 300 },
-    });
-    assert.equal(reviewed.statusCode, 200, reviewed.body);
-    assert.equal(
-      reviewed.json<{ draft: ReceiptDraft }>().draft.lines.find((line) => line.rawText === "BROT")?.paidAmount.minor,
-      300,
+    const failedState = await db.query<{
+      state: string;
+      attempt_count: number;
+      last_error: string | null;
+      completed_at: string | Date | null;
+      source_count: number;
+      draft_count: number;
+    } & Record<string, unknown>>(
+      `SELECT i.state, i.attempt_count, i.last_error, i.completed_at,
+              (SELECT count(*)::int FROM receipt_sources) AS source_count,
+              (SELECT count(*)::int FROM receipt_drafts) AS draft_count
+         FROM receipt_intakes i
+        WHERE i.client_intake_id=$1`,
+      [intakeId],
     );
+    assert.equal(failedState.rows[0]?.state, "failed");
+    assert.equal(Number(failedState.rows[0]?.attempt_count), 1);
+    assert.match(failedState.rows[0]?.last_error ?? "", /OCR could not determine the amount for BROT/);
+    assert.equal(failedState.rows[0]?.completed_at, null);
+    assert.equal(Number(failedState.rows[0]?.source_count), 1);
+    assert.equal(Number(failedState.rows[0]?.draft_count), 0);
+
+    const status = await app.inject({ method: "GET", url: `/receipt-intakes/${intakeId}` });
+    assert.equal(status.statusCode, 200, status.body);
+    const statusBody = status.json<{
+      intake: { state: string; attempts: number; source: { sha256: string } };
+    }>();
+    assert.equal(statusBody.intake.state, "failed");
+    assert.equal(statusBody.intake.attempts, 1);
+    assert.equal(statusBody.intake.source.sha256.length, 64);
   } finally {
     await app.close();
     await db.close();
@@ -601,7 +863,7 @@ test("late receipt extraction converges after a replacement owner completes", as
     await firstEnteredPromise;
     await db.query(
       `UPDATE receipt_intakes SET processing_started_at=$1 WHERE client_intake_id=$2`,
-      [new Date(Date.now() - 120_000).toISOString(), "superseded-intake-completed"],
+      [new Date(Date.now() - RECEIPT_EXTRACTION_STALE_AFTER_MS - 1_000).toISOString(), "superseded-intake-completed"],
     );
 
     const replacement = await uploadImage(secondApp, "superseded-intake-completed", bytes);
@@ -685,7 +947,7 @@ test("late receipt extraction stays retryable while a replacement owner is proce
     await firstEnteredPromise;
     await db.query(
       `UPDATE receipt_intakes SET processing_started_at=$1 WHERE client_intake_id=$2`,
-      [new Date(Date.now() - 120_000).toISOString(), "superseded-intake-processing"],
+      [new Date(Date.now() - RECEIPT_EXTRACTION_STALE_AFTER_MS - 1_000).toISOString(), "superseded-intake-processing"],
     );
 
     secondResponse = uploadImage(secondApp, "superseded-intake-processing", bytes);
@@ -861,7 +1123,7 @@ test("retry recovers an interrupted processing attempt after server restart", as
 
       await db.query(
         `UPDATE receipt_intakes SET processing_started_at=$1 WHERE client_intake_id=$2`,
-        [new Date(Date.now() - 120_000).toISOString(), "restart-intake-001"],
+        [new Date(Date.now() - RECEIPT_EXTRACTION_STALE_AFTER_MS - 1_000).toISOString(), "restart-intake-001"],
       );
       const recovered = await restartedApp.inject({ method: "POST", url: "/receipt-intakes/restart-intake-001/retry" });
       assert.equal(recovered.statusCode, 200, recovered.body);
@@ -1124,6 +1386,82 @@ test("failed image intake manual recovery preserves the source and failed extrac
   }
 });
 
+
+test("manual recovery rechecks access and source after streaming outside the write transaction", async t => {
+  const db = await createTestDatabase({ databaseUrl: postgresDatabaseUrl, resetDatabase: Boolean(postgresDatabaseUrl) });
+  const root = await mkdtemp(join(tmpdir(), "groceries-recovery-stream-"));
+  const app = await createApp(db, root, async () => { throw new Error("unreadable"); });
+  const recovery = Fastify({ logger: false });
+  t.after(async () => {
+    await recovery.close();
+    await app.close();
+    await db.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const intakeId = "recovery-stream-race";
+  const bytes = pngUploadBytes("retained receipt");
+  assert.equal((await uploadImage(app, intakeId, bytes)).statusCode, 422);
+  const store = createLocalReceiptMediaStore(root);
+  const events: string[] = [];
+  let changeSource = true;
+  const access = { householdId: LEGACY_HOUSEHOLD_ID, memberId: LEGACY_MEMBER_ID };
+  const issue = async () => (await issueHouseholdSession(db, access, new Date(Date.now() + 60000))).token;
+  let token = await issue();
+  let revokeBeforeTransaction = false;
+  registerP1Routes(recovery, {
+    ...db,
+    async transaction(work) {
+      events.push("transaction");
+      if (revokeBeforeTransaction) await revokeHouseholdSession(db, token);
+      if (changeSource) {
+        await db.query("UPDATE receipt_sources SET media_size_bytes=media_size_bytes+1");
+        changeSource = false;
+      }
+      return db.transaction(work);
+    },
+  }, {
+    processingOwner: "recovery-stream",
+    receiptMediaStore: {
+      ...store,
+      async read() { throw new Error("recovery must not buffer the receipt"); },
+      async *readStream(...args) {
+        yield* store.readStream(...args);
+        events.push("verified");
+      },
+    },
+  });
+  const recover = () => recovery.inject({
+    method: "POST", headers: { authorization: `Bearer ${token}` }, url: `/receipt-intakes/${intakeId}/manual-recovery`,
+    payload: { operationId: "recover-stream-operation", storeName: "Market",
+      purchasedAt: "2026-12-01T10:00:00.000Z", printedTotalMinor: 199,
+      lines: [{ label: "Apple", quantity: { value: 1, unit: "piece" }, paidMinor: 199 }] },
+  });
+  const stale = await recover();
+  assert.equal(stale.statusCode, 409, stale.body);
+  assert.deepEqual(events.splice(0), ["verified", "transaction"]);
+  assert.deepEqual((await db.query("SELECT state FROM receipt_intakes")).rows, [{ state: "failed" }]);
+  assert.equal((await db.query("SELECT id FROM receipt_drafts")).rows.length, 0);
+  assert.equal((await db.query("SELECT id FROM operation_intents")).rows.length, 0);
+  await db.query("UPDATE receipt_sources SET media_size_bytes=$1", [bytes.length]);
+  revokeBeforeTransaction = true;
+  const denied = await recover();
+  assert.equal(denied.statusCode, 401, denied.body);
+  assert.deepEqual(events.splice(0), ["verified", "transaction"]);
+  assert.deepEqual((await db.query("SELECT state FROM receipt_intakes")).rows, [{ state: "failed" }]);
+  assert.equal((await db.query("SELECT id FROM receipt_drafts")).rows.length, 0);
+  assert.equal((await db.query("SELECT id FROM operation_intents")).rows.length, 0);
+  revokeBeforeTransaction = false;
+  token = await issue();
+  const saved = await recover();
+  assert.equal(saved.statusCode, 200, saved.body);
+  assert.deepEqual(events.splice(0), ["verified", "transaction"]);
+  assert.deepEqual((await recover()).json(), saved.json());
+  revokeBeforeTransaction = true;
+  const deniedReplay = await recover();
+  assert.equal(deniedReplay.statusCode, 401, deniedReplay.body);
+  assert.equal(deniedReplay.json().draft, undefined);
+  assert.ok(!events.includes("verified"));
+});
 
 test("manual recovery cannot replace a failed intake while another API instance retries extraction", async () => {
   const db = await createTestDatabase();

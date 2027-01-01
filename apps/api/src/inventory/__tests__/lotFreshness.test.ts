@@ -226,6 +226,8 @@ test("lot freshness routes enforce household isolation", async (context) => {
 
   for (const request of [
     { url: `/lots/${encodeURIComponent(lot.lotId)}/open`, payload: { operationId: "isolated-open-operation-0001" } },
+    { url: `/lots/${encodeURIComponent(lot.lotId)}/printed-label`, payload: { operationId: "foreign-review",
+      review: { date: "2030-01-01", labelType: "use_by", expected: null } } },
     {
       url: `/lots/${encodeURIComponent(lot.lotId)}/printed-expiry`,
       payload: { operationId: "isolated-expiry-operation-0001", date: "2026-12-01", source: "package_print" },
@@ -445,4 +447,35 @@ test("freshness reassessment appends history and never rewrites printed expiry",
     [lot.lotId],
   );
   assert.equal(evidence.rows[0]?.date, "2026-12-10");
+});
+
+test("review appends label evidence, checks the prior version and replays before revalidation", async context => {
+  const { app, db } = await createHarness();
+  context.after(() => app.close());
+  const lot = await createConfirmedLot(app, "lot-label-review-001");
+  const base = `/lots/${encodeURIComponent(lot.lotId)}`;
+  const date = "2030-01-02";
+  const original = await app.inject({ method: "POST", url: base + "/printed-expiry",
+    payload: { operationId: "original-date", date, source: "manual_entry" } });
+  assert.equal(original.statusCode, 200, original.body);
+  const review = (operationId: string, labelType: string, revision: number | null, eventAt = "2026-01-01T10:00:00Z") =>
+    app.inject({ method: "POST", url: base + "/printed-label", payload: {
+      operationId, eventAt, review: { date, labelType, expected: revision === null ? null : { revision, date } },
+    } });
+  assert.equal((await review("invalid-label", "manual_entry", 0)).statusCode, 400);
+  assert.equal((await review("stale-create", "use_by", null)).statusCode, 409);
+  const first = await review("review-first", "best_before", 0);
+  assert.equal(first.statusCode, 200, first.body);
+  assert.equal(first.json().result.revision, 1);
+  assert.equal((await review("other-member", "use_by", 0)).statusCode, 409);
+  const second = await review("review-second", "use_by", 1, "2025-01-01T10:00:00Z");
+  assert.equal(second.statusCode, 200, second.body);
+  const current = second.json().pantry.find((item: PantryItem) => item.lotId === lot.lotId);
+  assert.equal(current.printedExpiry.labelType, "use_by");
+  assert.equal(current.printedExpiry.revision, 2);
+  assert.deepEqual((await review("review-first", "best_before", 0)).json().result, first.json().result);
+  assert.equal((await review("review-first", "use_by", 0)).statusCode, 409);
+  const history = await db.query("SELECT source_kind FROM stock_lot_evidence WHERE lot_id=$1", [lot.lotId]);
+  assert.equal(history.rows.length, 3);
+  assert.ok(history.rows.some(row => row.source_kind === "manual_entry"));
 });

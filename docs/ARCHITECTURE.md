@@ -167,3 +167,15 @@ Generated code, data fixtures, translations and native build files do not have a
 Use only configured tools and test commands; do not fabricate executed checks. Evaluate agent-facing changes by repeated representative tasks, independently verified acceptance, regressions, time, total cost/tokens (including retries and cached tokens), and unnecessary file visits—not file count.
 
 Additional edge cases are in `ADVANCED_REFERENCE.md`; public contracts/session/offline policy is in `API_AND_SYNC.md`. Neither is an instruction to build optional infrastructure preemptively.
+
+## Android receipt evidence
+
+The Expo module owns private image decoding and bundled recognition. The contracts package validates the single-page hierarchy and derives the same normalized observations on mobile and API. The domain parser accepts an explicit purchase timestamp for deterministic replay. The mobile app represents the chosen day at noon UTC. The existing receipt session and SQLite outbox own retained bytes and pending intent. V5 rewrites the local URI and outbox checksum while preserving the evidence.
+
+The API stores media outside SQL and commits the intake, attempt and optional review draft together. The native operation bypasses inference and queues. Receipt edits and confirmation retain their existing transaction owners. See [API and sync](API_AND_SYNC.md#native-android-receipt-submissions).
+
+For version 3, the contracts package owns Android price-column preprocessing shared by the device preview and API. Domain receipt parsing validates row assignments, calculations and totals. Only the server creates the authoritative review from those results. Existing receipt candidates persist the amount hold through confidence and represent unknown quantities as null. No additional queue, database migration or recognition provider is needed.
+
+For version 4, cash-footer recognition remains in shared price-column preprocessing. A suspected deposit can enter review as an unclassified line with no inventory identity. The guarded amount edit owns the explicit classification and its idempotent replay. The existing approval rules continue to require a product and quantity for stock. No schema migration or new outbox command is needed.
+
+Version 5 moves the tilted card-footer experiment into shared receipt preprocessing. Only the derived parser view projects the two footer amounts. The server independently checks the resulting total and applies the same amount, quantity and role holds used by column review. The crop check stays local to the QA preview.

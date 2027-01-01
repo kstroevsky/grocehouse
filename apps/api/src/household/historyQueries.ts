@@ -1,8 +1,7 @@
-import { convertQuantity, type PriceBasis, type QuantityConversionEdge } from "@groceries/domain";
+import type { PriceBasis, QuantityConversionEdge } from "@groceries/domain";
 import type { DatabaseSession } from "../db/client.js";
-import { loadEffectiveEnrichmentFields } from "../products/effectiveEnrichment.js";
+import { NUTRIENTS, loadNutrition, nutritionContribution } from "../products/nutritionEvidence.js";
 import {
-  NUTRIENTS,
   type NutrientSnapshot,
   type PreparationEvidenceSnapshot,
 } from "../preparations/preparationEvidence.js";
@@ -175,24 +174,6 @@ function availableNutritionAccumulator(): AvailableNutritionAccumulator {
   };
 }
 
-function finiteNumber(value: unknown): number | undefined {
-  if (typeof value === "number" && Number.isFinite(value)) return value;
-  if (typeof value === "string") {
-    const parsed = Number(value);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  return undefined;
-}
-
-function nutrimentValue(nutriments: Record<string, unknown> | undefined, aliases: readonly string[]): number | undefined {
-  if (!nutriments) return undefined;
-  for (const alias of aliases) {
-    const value = finiteNumber(nutriments[alias]);
-    if (value !== undefined) return value;
-  }
-  return undefined;
-}
-
 function recordAvailableNutrition(
   accumulator: AvailableNutritionAccumulator,
   nutrition: PreparationEvidenceSnapshot["nutrition"] | undefined,
@@ -312,6 +293,14 @@ export async function historyPurchaseDetail(db: DatabaseSession, householdId: st
     purchased_at: string | Date;
     printed_total_minor: number | string;
     currency: string;
+    receipt_kind: string | null;
+    parser_provider: string | null;
+    parser_version: string | null;
+    image_sha256: string | null;
+    original_sha256: string | null;
+    original_bytes: string | number | null;
+    media_content_type: string | null;
+    media_size_bytes: string | number | null;
     line_id: string | null;
     source_candidate_id: string | null;
     sequence: number | null;
@@ -331,8 +320,14 @@ export async function historyPurchaseDetail(db: DatabaseSession, householdId: st
             p.currency, pl.id AS line_id, pl.source_candidate_id, pl.sequence, pl.raw_text, pl.role, pl.paid_minor,
             pl.currency AS line_currency, pl.product_id, products.display_name AS product_name,
             pl.acquisition_quantity, pl.acquisition_unit, pl.package_quantity, pl.package_unit,
-            pl.price_basis_json
+            pl.price_basis_json, s.kind AS receipt_kind, d.parser_provider, d.parser_version,
+            original.sha256 AS original_sha256, original.media_size_bytes AS original_bytes,
+            s.sha256 AS image_sha256, s.media_content_type, s.media_size_bytes
        FROM purchases p
+       LEFT JOIN receipt_drafts d ON d.id=p.receipt_draft_id AND d.household_id=p.household_id
+       LEFT JOIN receipt_sources s ON s.id=d.source_id AND s.household_id=p.household_id
+       LEFT JOIN receipt_sources original ON original.id='original:' || s.id AND original.household_id=p.household_id
+         AND s.kind='image-derivative' AND original.kind='heic-original' AND original.media_content_type='image/heic'
        LEFT JOIN purchase_lines pl ON pl.purchase_id=p.id
        LEFT JOIN products ON products.id=pl.product_id
       WHERE p.household_id=$1 AND p.id=$2 AND p.printed_total_minor IS NOT NULL
@@ -357,7 +352,25 @@ export async function historyPurchaseDetail(db: DatabaseSession, householdId: st
     ...(row.package_unit !== null ? { packageUnit: row.package_unit } : {}),
     ...(row.price_basis_json !== null ? { priceBasis: jsonValue(row.price_basis_json) } : {}),
   }));
+  // Manual and fixture hashes identify commands or fixtures, never image bytes.
+  const image = ["image-derivative", "image-upload", "image"].includes(first.receipt_kind ?? "");
+  const sizeBytes = Number(first.media_size_bytes);
+  const receiptEvidence = image || first.receipt_kind === "manual-entry" ? {
+    method: first.receipt_kind === "manual-entry" ? "manual"
+      : first.parser_provider === "manual-entry" ? "manual-recovery"
+      : first.parser_provider === "android-mlkit-latin" ? "android" : "image",
+    ...(first.original_sha256 && /^[a-f0-9]{64}$/.test(first.original_sha256) && Number(first.original_bytes) > 0
+      ? { original: { sha256: first.original_sha256, sizeBytes: Number(first.original_bytes), contentType: "image/heic" } }
+      : {}),
+    parserProvider: first.parser_provider,
+    parserVersion: first.parser_version,
+    ...(image && first.image_sha256 && /^[a-f0-9]{64}$/.test(first.image_sha256)
+      && Number.isSafeInteger(sizeBytes) && sizeBytes > 0
+      && (first.media_content_type === "image/jpeg" || first.media_content_type === "image/png")
+      ? { upload: { sha256: first.image_sha256, contentType: first.media_content_type, sizeBytes } } : {}),
+  } : undefined;
   return {
+    ...(receiptEvidence ? { receiptEvidence } : {}),
     purchase: {
       id: first.id,
       receiptDraftId: first.receipt_draft_id,
@@ -757,11 +770,10 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
       ORDER BY lot.id`,
     [householdId],
   );
-  const nutrimentFields = await loadEffectiveEnrichmentFields(
+  const nutrimentFields = await loadNutrition(
     db,
     householdId,
     pantryResult.rows.map((row) => row.product_id),
-    "nutriments",
   );
   const conversionResult = await db.query<{
     product_id: string;
@@ -807,28 +819,11 @@ export async function householdStatistics(db: DatabaseSession, householdId: stri
       continue;
     }
 
-    const nutrimentFieldValue = nutrimentFields.get(row.product_id)?.value_json;
-    const nutriments = typeof nutrimentFieldValue === "string"
-      || (nutrimentFieldValue !== null && typeof nutrimentFieldValue === "object" && !Array.isArray(nutrimentFieldValue))
-      ? jsonValue<Record<string, unknown>>(nutrimentFieldValue as Record<string, unknown> | string)
-      : undefined;
-    const mass = convertQuantity(
-      { value: remaining, unit: row.normalized_unit },
-      "g",
-      conversionEdges.get(row.product_id) ?? [],
-    );
-    const totals = Object.fromEntries(NUTRIENTS.map((nutrient) => {
-      const per100g = nutrimentValue(nutriments, nutrient.aliases);
-      const known = per100g !== undefined && mass.output !== undefined;
-      const status: NutritionStatus = known ? mass.status : "incomplete";
-      const knownValue = known ? per100g * mass.output!.value / 100 : 0;
-      return [nutrient.key, {
-        value: status === "incomplete" ? null : knownValue,
-        knownValue,
-        unit: nutrient.unit,
-        status,
-      }];
-    })) as PreparationEvidenceSnapshot["nutrition"]["totals"];
+    const { nutrients } = nutritionContribution(nutrimentFields.get(row.product_id),
+      { value: remaining, unit: row.normalized_unit }, conversionEdges.get(row.product_id) ?? []);
+    const totals = Object.fromEntries(nutrients.map(({ key, value, status, unit }) =>
+      [key, { value, knownValue: value ?? 0, unit, status }],
+    )) as PreparationEvidenceSnapshot["nutrition"]["totals"];
     const status = NUTRIENTS.reduce<NutritionStatus>(
       (current, nutrient) => combineNutritionStatus(current, totals[nutrient.key].status),
       "exact",

@@ -7,12 +7,18 @@ set -euo pipefail
 
 pnpm --filter @groceries/api exec node -e '
 const { Client } = require("pg");
-const databases = ["txn", "migrations", "household", "recovery", "stocktake", "inventory", "freshness", "safe_writes", "recipe_cooking", "minimum_stock"];
+const databases = ["txn", "migrations", "household", "recovery", "stocktake", "inventory", "freshness", "safe_writes", "recipe_cooking", "minimum_stock", "manual_fields"];
 
 (async () => {
   const client = new Client({ connectionString: process.env.POSTGRES_TEST_ADMIN_URL });
   await client.connect();
   try {
+    const versionResult = await client.query("SHOW server_version_num");
+    const versionNumber = Number(versionResult.rows[0]?.server_version_num);
+    if (!Number.isSafeInteger(versionNumber) || Math.floor(versionNumber / 10000) !== 18) {
+      throw new Error(`PostgreSQL 18 is required for integration tests, found ${versionResult.rows[0]?.server_version_num ?? "unknown"}`);
+    }
+    console.log(`PostgreSQL ${versionNumber} integration target confirmed.`);
     for (const database of databases) {
       await client.query(`CREATE DATABASE "${database}"`);
     }
@@ -39,6 +45,7 @@ export GROCERIES_INVENTORY_TEST_DATABASE_URL="$(database_url inventory)"
 export GROCERIES_LOT_FRESHNESS_TEST_DATABASE_URL="$(database_url freshness)"
 export GROCERIES_SAFE_WRITES_POSTGRES_URL="$(database_url safe_writes)"
 export GROCERIES_RECIPE_COOKING_TEST_DATABASE_URL="$(database_url recipe_cooking)"
+export GROCERIES_MANUAL_FIELD_POSTGRES_URL="$(database_url manual_fields)"
 export GROCERIES_MINIMUM_STOCK_TEST_DATABASE_URL="$(database_url minimum_stock)"
 
 DATABASE_URL="$GROCERIES_TRANSACTION_POSTGRES_URL" pnpm --filter @groceries/api db:migrate

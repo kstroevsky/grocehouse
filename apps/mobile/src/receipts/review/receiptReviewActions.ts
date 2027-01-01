@@ -1,5 +1,5 @@
 import type { ReceiptLineCandidate } from "@groceries/domain";
-import type { ReceiptLineQuantityCorrection, ReceiptReviewControlPressAction } from "@groceries/contracts";
+import type { ReceiptPriceCheckCommand, ReviewedReceiptRole, ReceiptLineQuantityCorrection, ReceiptReviewControlPressAction } from "@groceries/contracts";
 import type {
   ExternalProductCandidate,
   ProductOption,
@@ -21,7 +21,8 @@ interface ReceiptReviewActionWorkflow {
   rejectRecoveryEvidence(photo: RecoveryPhoto, candidate: RecoveryCandidate): Promise<boolean>;
   savePrintedTotal(printedTotalMinor: number, textEntryCharacters: number): Promise<void>;
   savePurchaseDate(purchasedAt: string): Promise<void>;
-  saveReviewedAmount(line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number): Promise<void>;
+  verifyPrices(command: ReceiptPriceCheckCommand): Promise<void>;
+  saveReviewedAmount(line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number, reviewedRole?: ReviewedReceiptRole): Promise<void>;
   saveReviewedQuantity(line: ReceiptLineCandidate, correction: ReceiptLineQuantityCorrection, reviewRevision: number): Promise<void>;
   rememberProductIdentity(line: ReceiptLineCandidate, action: "create" | "create_generic"): Promise<void>;
   matchProductIdentity(line: ReceiptLineCandidate, product: ProductOption): Promise<void>;
@@ -121,9 +122,10 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
     line: ReceiptLineCandidate,
     paidMinor: number,
     textEntryCharacters: number,
+    reviewedRole?: ReviewedReceiptRole,
   ): Promise<void> {
     await recordControlPress("save_reviewed_amount");
-    await runEditableReview(() => runtime.review.saveReviewedAmount(line, paidMinor, textEntryCharacters));
+    await runEditableReview(() => runtime.review.saveReviewedAmount(line, paidMinor, textEntryCharacters, reviewedRole));
   }
 
   async function saveReviewedQuantity(line: ReceiptLineCandidate, correction: ReceiptLineQuantityCorrection, reviewRevision: number): Promise<boolean> {
@@ -212,6 +214,7 @@ export function createReceiptReviewActions(runtime: ReceiptReviewActionsRuntime)
     rejectRecoveryEvidence,
     savePrintedTotal,
     savePurchaseDate,
+    verifyPrices: (command: ReceiptPriceCheckCommand) => runEditableReview(() => runtime.review.verifyPrices(command)),
     saveReviewedAmount,
     saveReviewedQuantity,
     rememberProductIdentity,

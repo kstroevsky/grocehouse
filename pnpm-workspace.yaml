@@ -4,3 +4,6 @@ packages:
 allowBuilds:
   esbuild: true
   tesseract.js: false
+  workerd: true
+patchedDependencies:
+  expo-modules-core@3.0.30: patches/expo-modules-core@3.0.30.patch

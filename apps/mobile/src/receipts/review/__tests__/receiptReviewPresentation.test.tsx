@@ -4,7 +4,7 @@ import { eur, type ReceiptLineCandidate } from "@groceries/domain";
 import { useCameraPermissions } from "expo-camera";
 import { BackHandler } from "react-native";
 import type { ExternalProductCandidate, ProductOption, RecoveryPhoto } from "../../../api";
-import { ProductIdentitySection, RecoveryEvidenceSection } from "../receiptReviewPresentation";
+import { ProductIdentitySection, RecoveryEvidenceSection, ReviewSection } from "../receiptReviewPresentation";
 
 jest.mock("expo-camera", () => {
   const React = require("react");
@@ -38,19 +38,21 @@ function renderIdentitySection(
   onBarcodeLookup = jest.fn(async () => {}),
   identityLine: ReceiptLineCandidate = line,
   products: ProductOption[] = [],
+  onMatch = jest.fn(),
+  picking = true,
 ) {
   render(
     <ProductIdentitySection
       lines={[identityLine]}
       products={products}
-      matchingLineId={identityLine.id}
+      matchingLineId={picking ? identityLine.id : null}
       search=""
       disabled={false}
       onSearch={jest.fn()}
       onToggleMatch={jest.fn()}
       onCreate={jest.fn()}
       onCreateGeneric={jest.fn()}
-      onMatch={jest.fn()}
+      onMatch={onMatch}
       onReject={jest.fn()}
       onBarcodeLookup={onBarcodeLookup}
       onSearchExternal={jest.fn(async () => [])}
@@ -276,7 +278,10 @@ test("grouped recovery photo assigns different detections to different receipt l
     suggestedLineId: secondLine.id,
     suggestedLineScore: 0.96,
   });
-  const onAssign = jest.fn(async () => true);
+  let finishAssignment!: (success: boolean) => void;
+  const onAssign = jest.fn(() => new Promise<boolean>((resolve) => {
+    finishAssignment = resolve;
+  }));
 
   render(
     <RecoveryEvidenceSection
@@ -304,25 +309,30 @@ test("grouped recovery photo assigns different detections to different receipt l
   fireEvent.press(screen.getByRole("button", { name: "Assign detection to receipt line Whole milk" }));
   fireEvent.press(screen.getByRole("button", { name: "Assign to selected line" }));
 
-  await waitFor(() => expect(onAssign).toHaveBeenNthCalledWith(1, {
+  expect(onAssign).toHaveBeenNthCalledWith(1, {
     photo,
     candidate: photo.candidates[0],
     line,
     productId: "product-milk",
-  }));
+  });
+  expect(screen.getByRole("button", { name: "Close assignment" })).toBeVisible();
 
-  await waitFor(() => expect(screen.getAllByRole("button", { name: "Assign detection" })).toHaveLength(2));
+  await act(async () => finishAssignment(true));
+  expect(screen.getAllByRole("button", { name: "Assign detection" })).toHaveLength(2);
 
   fireEvent.press(screen.getAllByRole("button", { name: "Assign detection" })[1]!);
   fireEvent.press(screen.getByRole("button", { name: "Assign detection to receipt line Oat milk" }));
   fireEvent.press(screen.getByRole("button", { name: "Assign to selected line" }));
 
-  await waitFor(() => expect(onAssign).toHaveBeenNthCalledWith(2, {
+  expect(onAssign).toHaveBeenNthCalledWith(2, {
     photo,
     candidate: photo.candidates[1],
     line: secondLine,
     productId: "product-oat",
-  }));
+  });
+  await act(async () => finishAssignment(true));
+  expect(onAssign).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("button", { name: "Close assignment" })).toBeNull();
 });
 
 test("recovery assignment imports an external catalogue result before the explicit line mutation", async () => {
@@ -540,4 +550,116 @@ test("grouped recovery ignores an imported product when the user changes receipt
   expect(screen.queryByRole("button", { name: "Select product Imported oat" })).toBeNull();
   expect(screen.getByRole("button", { name: "Select detected product Whole milk" }).props.accessibilityState?.selected).toBe(true);
   expect(onImportExternalProduct).toHaveBeenCalledWith(external);
+});
+
+test("review rejects blank and inexact prices and preserves explicit zero and negative cents", () => {
+  const save = jest.fn(async () => {});
+  render(<ReviewSection title="Review" lines={[line]} onSaveAmount={save} />);
+  const input = screen.getByLabelText("Amount for Whole milk");
+  const button = () => screen.getByRole("button", { name: "Save Whole milk amount" });
+  for (const invalid of ["", "  ", "1,005", "1e2", "1.", "9007199254740992"]) {
+    fireEvent.changeText(input, invalid);
+    expect(button()).toBeDisabled();
+  }
+  expect(save).not.toHaveBeenCalled();
+  for (const [value, minor] of [["0", 0], ["-0,09", -9], ["1.99", 199]] as const) {
+    fireEvent.changeText(input, value);
+    fireEvent.press(button());
+    expect(save).toHaveBeenLastCalledWith(line, minor, minor === 199 ? 0 : value.length);
+  }
+});
+
+test("retailer label suggestions require a deliberate product match", () => {
+  const product: ProductOption = { id: "milk", kind: "packaged", displayName: "Whole milk" };
+  const pending = { ...line, rawText: "Whole mi lk", productId: "ocr:pending", suggestedProductId: product.id };
+  const match = jest.fn();
+  renderIdentitySection(undefined, pending, [product], match, false);
+  expect(screen.getByText("New label · identity not saved")).toBeTruthy();
+  expect(match).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByRole("button", { name: "Match with Whole milk" }));
+  expect(match).toHaveBeenCalledWith(pending, product);
+});
+
+test("suggestions do not expose unavailable catalog entries", () => {
+  renderIdentitySection(undefined, { ...line, suggestedProductId: "unavailable" }, [], jest.fn(), false);
+  expect(screen.queryByText(/Similar label at this retailer/)).toBeNull();
+});
+
+test.each(["deposit", "stock"] as const)("uncertain deposit requires an explicit %s decision and valid price", (role) => {
+  const unknown: ReceiptLineCandidate = { ...line, role: "other", rawText: "Pfardartikel", confidence: 0 };
+  const save = jest.fn(async () => {});
+  render(<ReviewSection title="Review" allowRoleChoice lines={[unknown]} onSaveAmount={save} />);
+  expect(screen.queryByRole("button", { name: "Save Pfardartikel amount" })).toBeNull();
+  const amount = screen.getByLabelText("Amount for Pfardartikel");
+  fireEvent.changeText(amount, "");
+  expect(screen.getByRole("button", { name: "Save as deposit" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Save as stock item" })).toBeDisabled();
+  fireEvent.changeText(amount, "0,50");
+  expect(save).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByRole("button", { name: role === "deposit" ? "Save as deposit" : "Save as stock item" }));
+  expect(save).toHaveBeenCalledWith(unknown, 50, 4, role);
+});
+
+test("one-item review verifies the unchanged price and count in a single guarded request", () => {
+  const pending = { ...line, acquisitionQuantity: undefined, confidence: 0.2 };
+  const save = jest.fn(async () => true);
+  const amount = jest.fn(async () => {});
+  render(<ReviewSection title="Review" parserVersion="android-tilted-review-v9" lines={[pending]}
+    reviewRevision={7} onSaveQuantity={save} onSaveAmount={amount} />);
+  const button = () => screen.queryByRole("button", { name: /Save 1 item at 1,99/ });
+  expect(button()).toBeTruthy();
+  fireEvent.changeText(screen.getByLabelText("Amount for Whole milk"), "1,50");
+  expect(button()).toBeNull();
+  fireEvent.changeText(screen.getByLabelText("Amount for Whole milk"), "1,99");
+  fireEvent.press(button()!);
+  expect(save).toHaveBeenCalledWith(pending, {
+    acquisitionQuantity: { value: 1, unit: "piece" }, packageQuantity: null, verifiedPaidMinor: 199,
+  }, 7);
+  expect(amount).not.toHaveBeenCalled();
+  fireEvent.press(screen.getByRole("button", { name: "Correct quantity for Whole milk" }));
+  expect(button()).toBeNull();
+});
+
+test.each(["Apfel KG", "Milch 500ml", "Lose Birnen", "2 x Brot"])("no shortcut for %s", (rawText) => {
+  render(<ReviewSection title="Review" parserVersion="android-column-review-v7"
+    lines={[{ ...line, rawText, confidence: 0.2, acquisitionQuantity: undefined }]}
+    reviewRevision={7} onSaveQuantity={jest.fn()} onSaveAmount={jest.fn()} />);
+  expect(screen.queryByRole("button", { name: /Save 1 item/ })).toBeNull();
+});
+
+test("weighed review keeps gram precision and cannot use the single-item shortcut", async () => {
+  const mass = { value: 4.418, unit: "kg" as const };
+  const melon: ReceiptLineCandidate = {
+    ...line, rawText: "Melon", confidence: 0.2, paidAmount: eur(658), acquisitionQuantity: mass,
+    priceBasis: { kind: "mass", paid: eur(658), quantity: mass },
+  };
+  const amount = jest.fn(async () => {});
+  const correction = jest.fn(async () => true);
+  render(<ReviewSection title="Review" parserVersion="android-column-review-v7" lines={[melon]}
+    reviewRevision={3} onSaveAmount={amount} onSaveQuantity={correction} />);
+  expect(screen.getByText("Acquired: 4.418 kg")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: /Save 1 item/ })).toBeNull();
+  fireEvent.press(screen.getByLabelText("Correct quantity for Melon"));
+  const value = screen.getByLabelText("Acquired quantity for Melon");
+  expect(value).toHaveProp("value", "4.418");
+  fireEvent.changeText(value, "4,417");
+  await act(async () => fireEvent.press(screen.getByLabelText("Save quantity for Melon")));
+  expect(correction).toHaveBeenCalledWith(melon, { acquisitionQuantity: { value: 4.417, unit: "kg" }, packageQuantity: null }, 3);
+  expect(amount).not.toHaveBeenCalled();
+});
+
+test("using a pack total previews the new basis and requires a separate guarded save", async () => {
+  const waffles: ReceiptLineCandidate = {
+    ...line, rawText: "Waffles 6 × 90 g", paidAmount: eur(486),
+    acquisitionQuantity: { value: 2, unit: "piece" }, packageQuantity: { value: 540, unit: "g" },
+    priceBasis: { kind: "package", paid: eur(486), packages: 2 },
+  };
+  const save = jest.fn(async () => true);
+  render(<ReviewSection title="Review" lines={[waffles]} reviewRevision={9} onSaveQuantity={save} onSaveAmount={jest.fn()} />);
+  fireEvent.press(screen.getByLabelText(`Correct quantity for ${waffles.rawText}`));
+  fireEvent.press(screen.getByLabelText("Use total 1080 g"));
+  expect(save).not.toHaveBeenCalled();
+  expect(screen.queryByLabelText("Use total 1080 g")).toBeNull();
+  await act(async () => fireEvent.press(screen.getByLabelText(`Save quantity for ${waffles.rawText}`)));
+  expect(save).toHaveBeenCalledWith(waffles, { acquisitionQuantity: { value: 1080, unit: "g" }, packageQuantity: null }, 9);
 });

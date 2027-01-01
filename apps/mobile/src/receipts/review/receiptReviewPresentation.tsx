@@ -1,7 +1,8 @@
+import { parseEuroMinorInput } from "../receiptAmount";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Image, Pressable, Text, TextInput, View } from "react-native";
-import type { ReceiptLineCandidate } from "@groceries/domain";
-import type { ReceiptLineQuantityCorrection } from "@groceries/contracts";
+import { canVerifySingleReceiptItem, type ReceiptLineCandidate } from "@groceries/domain";
+import type { ReviewedReceiptRole, ReceiptLineQuantityCorrection } from "@groceries/contracts";
 import {
   recoveryPhotoMediaSource,
   type ExternalProductCandidate,
@@ -21,7 +22,10 @@ import { ReceiptQuantityEditor } from "./receiptQuantityEditor";
 export function ReviewSection(props: {
   title: string;
   lines: ReceiptLineCandidate[];
-  onSaveAmount?: (line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number) => Promise<void>;
+  allowRoleChoice?: boolean;
+  onEditing?: (key: string, active: boolean) => void;
+  parserVersion?: string;
+  onSaveAmount?: (line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number, reviewedRole?: ReviewedReceiptRole) => Promise<void>;
   reviewRevision?: number;
   onSaveQuantity?: (line: ReceiptLineCandidate, correction: ReceiptLineQuantityCorrection, reviewRevision: number) => Promise<boolean>;
   disabled?: boolean;
@@ -32,18 +36,25 @@ export function ReviewSection(props: {
       <Text style={styles.sectionTitle}>{props.title}</Text>
       {props.lines.map((line) => (
         <View key={line.id}>
-          {props.onSaveAmount
-          ? <EditableReviewLine line={line} onSave={props.onSaveAmount} disabled={props.disabled} />
-          : (
-            <View style={styles.reviewLine}>
-              <View style={styles.itemText}>
-                <Text style={styles.strong}>{line.rawText}</Text>
-                <Text style={styles.note}>{line.role}{line.productId?.includes("unknown") ? " · generic" : ""}</Text>
+          {props.onSaveAmount ? (
+            <EditableReviewLine
+              needsRole={Boolean(props.allowRoleChoice && line.role === "other")}
+              line={line} onEditing={props.onEditing} onSave={props.onSaveAmount} disabled={props.disabled}
+              allowSingle={canVerifySingleReceiptItem(props.parserVersion ?? "", line)}
+              reviewRevision={props.reviewRevision} onSaveQuantity={props.onSaveQuantity}
+            />
+          ) : (
+            <>
+              <View style={styles.reviewLine}>
+                <View style={styles.itemText}>
+                  <Text style={styles.strong}>{line.rawText}</Text>
+                  <Text style={styles.note}>{line.role}{line.productId?.includes("unknown") ? " · generic" : ""}</Text>
+                </View>
+                <Text>{euro(line.paidAmount.minor)}</Text>
               </View>
-              <Text>{euro(line.paidAmount.minor)}</Text>
-            </View>
+              <ReceiptQuantityEditor line={line} onEditing={props.onEditing} reviewRevision={props.reviewRevision} onSave={props.onSaveQuantity} disabled={props.disabled} />
+            </>
           )}
-          <ReceiptQuantityEditor line={line} reviewRevision={props.reviewRevision} onSave={props.onSaveQuantity} disabled={props.disabled} />
         </View>
       ))}
     </View>
@@ -519,12 +530,26 @@ export function ProductIdentitySection(props: {
         const unresolved = isUnresolvedProductId(line.productId);
         const selectedProduct = props.products.find((product) => product.id === line.productId);
         const isPicking = props.matchingLineId === line.id;
+        const suggested = unresolved && line.suggestedProductId
+          ? props.products.find((product) => product.id === line.suggestedProductId)
+          : undefined;
         return (
           <View style={styles.identityCard} key={line.id}>
             <Text style={styles.strong}>{line.rawText}</Text>
             <Text style={styles.note}>
               {unresolved ? "New label · identity not saved" : `Matched to ${selectedProduct?.displayName ?? line.rawText}`}
             </Text>
+            {suggested && !isPicking ? (
+              <>
+                <Text style={styles.note}>Similar label at this retailer. Check the product and pack size.</Text>
+                <Button
+                  label={`Match with ${suggested.displayName}`}
+                  secondary
+                  disabled={props.disabled}
+                  onPress={() => props.onMatch(line, suggested)}
+                />
+              </>
+            ) : null}
             <View style={styles.actionRow}>
               {unresolved ? (
                 <SmallButton
@@ -676,42 +701,61 @@ export function ProductIdentitySection(props: {
 }
 
 function EditableReviewLine(props: {
+  needsRole: boolean;
+  onEditing?: (key: string, active: boolean) => void;
+  allowSingle: boolean;
+  reviewRevision?: number;
+  onSaveQuantity?: (line: ReceiptLineCandidate, correction: ReceiptLineQuantityCorrection, reviewRevision: number) => Promise<boolean>;
   line: ReceiptLineCandidate;
-  onSave: (line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number) => Promise<void>;
+  onSave: (line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number, reviewedRole?: ReviewedReceiptRole) => Promise<void>;
   disabled?: boolean;
 }) {
   const [value, setValue] = useState((props.line.paidAmount.minor / 100).toFixed(2).replace(".", ","));
-  const parsed = Number(value.trim().replace(",", "."));
-  const paidMinor = Number.isFinite(parsed) ? Math.round(parsed * 100) : undefined;
+  const paidMinor = parseEuroMinorInput(value, true);
+  const characters = paidMinor === props.line.paidAmount.minor ? 0 : value.trim().length;
+  const { needsRole, onEditing } = props;
+  const dirty = paidMinor !== props.line.paidAmount.minor;
+  useEffect(() => {
+    if (!dirty || !onEditing) return;
+    const key = "price-" + props.line.id;
+    onEditing(key, true);
+    return () => onEditing(key, false);
+  }, [dirty, onEditing, props.line.id]);
   return (
-    <View style={[styles.reviewLine, styles.reviewLineWarning]}>
-      <View style={styles.itemText}>
-        <Text style={styles.strong}>{props.line.rawText}</Text>
-        <Text style={styles.warningText}>This line conflicts with receipt evidence or has low extraction confidence. Check it against the image.</Text>
-        <View style={styles.amountEditRow}>
-          <TextInput
-            accessibilityLabel={`Amount for ${props.line.rawText}`}
-            value={value}
-            onChangeText={setValue}
-            inputMode="decimal"
-            maxLength={64}
-            style={styles.amountInput}
-            editable={!props.disabled}
-          />
-          <Text>€</Text>
-          <Button
-            label={`Save ${props.line.rawText} amount`}
-            onPress={() => paidMinor === undefined
-              ? Promise.resolve()
-              : props.onSave(
-                  props.line,
-                  paidMinor,
-                  paidMinor === props.line.paidAmount.minor ? 0 : value.trim().length,
-                )}
-            disabled={props.disabled || paidMinor === undefined}
-          />
+    <>
+      <View style={[styles.reviewLine, styles.reviewLineWarning]}>
+        <View style={styles.itemText}>
+          <Text style={styles.strong}>{props.line.rawText}</Text>
+          <Text style={styles.warningText}>{needsRole
+            ? "Possible deposit. Check the receipt before choosing. A deposit adds no stock. A stock item still needs a product and quantity."
+            : "This line conflicts with receipt evidence or has low extraction confidence. Check it against the image."}</Text>
+          <View style={styles.amountEditRow}>
+            <TextInput
+              accessibilityLabel={`Amount for ${props.line.rawText}`}
+              value={value}
+              onChangeText={setValue}
+              inputMode="decimal"
+              maxLength={64}
+              style={styles.amountInput}
+              editable={!props.disabled}
+            />
+            <Text>€</Text>
+            {needsRole ? (
+              <>
+                <Button label="Save as deposit" disabled={props.disabled || paidMinor === undefined}
+                  onPress={() => paidMinor !== undefined && props.onSave(props.line, paidMinor, characters, "deposit")} />
+                <Button label="Save as stock item" secondary disabled={props.disabled || paidMinor === undefined}
+                  onPress={() => paidMinor !== undefined && props.onSave(props.line, paidMinor, characters, "stock")} />
+              </>
+            ) : (
+              <Button label={`Save ${props.line.rawText} amount`} disabled={props.disabled || paidMinor === undefined}
+                onPress={() => paidMinor !== undefined && props.onSave(props.line, paidMinor, characters)} />
+            )}
+          </View>
         </View>
       </View>
-    </View>
+      <ReceiptQuantityEditor line={props.line} reviewRevision={props.reviewRevision} onSave={props.onSaveQuantity}
+        disabled={props.disabled} onEditing={onEditing} allowSingle={props.allowSingle && paidMinor === props.line.paidAmount.minor} />
+    </>
   );
 }

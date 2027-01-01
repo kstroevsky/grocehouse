@@ -27,6 +27,8 @@ import {
   fetchRecipeVersionGraph,
   fetchRecipes,
   fetchHouseholdMembers,
+  fetchOtherSessions,
+  signOutOtherSessions,
   fetchHouseholdTransferExportChunk,
   fetchHouseholdTransferImport,
   fetchHouseholdStatistics,
@@ -41,6 +43,7 @@ import {
   fetchPantry,
   fetchProductDetail,
   fetchRecoveryPhotos,
+  recordPrintedExpiry,
   refreshWebProductFacts,
   previewRecipeVersion,
   recoveryPhotoMediaSource,
@@ -1306,7 +1309,9 @@ test("product detail and product writes preserve encoded IDs and request bodies"
   await withFetch(() => jsonResponse({ detail: {}, settings: { edges: [edge], preferences } }), async (requests) => {
     await fetchProductDetail("product/one");
     await refreshWebProductFacts("product/one");
-    await saveManualProductField("product/one", { fieldName: "ingredients", value: "Oats, water" });
+    const correction = { fieldName: "ingredients" as const, value: "Oats, water", expectedRevision: "a".repeat(64),
+      operationId: "correction-1", eventAt: "2026-11-07T10:00:00Z" };
+    await saveManualProductField("product/one", correction);
     await saveProductConversionEdge("product/one", edge);
     await saveProductUnitPreferences("product/one", preferences);
 
@@ -1316,7 +1321,7 @@ test("product detail and product writes preserve encoded IDs and request bodies"
     assert.equal(requests[1].init?.method, "POST");
     assert.ok(requestUrl(requests[2]).pathname.endsWith("/products/product%2Fone/manual-field"));
     assert.equal(requests[2].init?.method, "PUT");
-    assert.deepEqual(requestBody(requests[2]), { fieldName: "ingredients", value: "Oats, water" });
+    assert.deepEqual(requestBody(requests[2]), correction);
     assert.ok(requestUrl(requests[3]).pathname.endsWith("/products/product%2Fone/conversions"));
     assert.equal(requests[3].init?.method, "PUT");
     assert.deepEqual(requestBody(requests[3]), edge);
@@ -1493,4 +1498,51 @@ test("recovery upload rejects a successful response without retained photo evide
       originalName: "Photo.jpg",
     }), /without retained evidence/);
   }));
+});
+
+test("typed package reviews use a distinct endpoint and preserve their revision precondition", async () => {
+  await withFetch(() => jsonResponse({ pantry: [] }), async requests => {
+    const common = { lotId: "lot:one", operationId: "review-a", date: "2030-01-03", eventAt: "2026-01-01T10:00:00Z" };
+    const expected = { date: "2030-01-02", revision: 1 };
+    await recordPrintedExpiry({ ...common, labelType: "best_before", expected });
+    await recordPrintedExpiry({ ...common, operationId: "legacy-b", source: "manual_entry" });
+    assert.match(String(requests[0]!.input), /lots\/lot%3Aone\/printed-label$/);
+    assert.deepEqual(JSON.parse(String(requests[0]!.init?.body)), {
+      operationId: common.operationId, eventAt: common.eventAt, review: { date: common.date, labelType: "best_before", expected },
+    });
+    assert.match(String(requests[1]!.input), /lots\/lot%3Aone\/printed-expiry$/);
+    assert.deepEqual(JSON.parse(String(requests[1]!.init?.body)), {
+      operationId: "legacy-b", eventAt: common.eventAt, date: common.date, source: "manual_entry",
+    });
+  });
+});
+
+test("HEIC originals precede the processing copy so older image endpoints reject the pair", async () => {
+  const hash = "b".repeat(64);
+  const uri = `file:///documents/receipt-sources/receipt-pair.heic-${hash}.jpg`;
+  await withRecordingFormData(() => withFetch(() => jsonResponse({ draft: { id: "draft-1" } }), async requests => {
+    await createImageDraft({ intakeId: "intake-pair", uri, originalName: "processed.jpg" });
+    assert.equal(requestHeaders(requests[0]!).get("x-receipt-original-sha256"), hash);
+    const form = requests[0]!.init?.body as unknown as RecordingFormData;
+    assert.deepEqual(form.entries, [
+      { name: "original", value: { uri: uri + ".heic", name: "original.heic", type: "image/heic" } },
+      { name: "file", value: { uri, name: "processed.jpg", type: "image/jpeg" } },
+    ]);
+  }));
+});
+
+test("session sign-out sends the exact reviewed revision and checks the result", async () => {
+  const review = { count: 2, revision: "a".repeat(64) };
+  await withFetch(({ init }) => jsonResponse(init?.method === "DELETE" ? { revoked: 2 } : review), async requests => {
+    await signOutOtherSessions(await fetchOtherSessions());
+    assert.equal(requests.length, 2);
+    for (const req of requests) assert.equal(requestUrl(req).pathname, "/session/others");
+    assert.equal(requests[1]!.init?.method, "DELETE");
+    assert.equal(requestHeaders(requests[1]!).get("if-match"), `"${review.revision}"`);
+    assert.equal(requests[1]!.init?.body, undefined);
+  });
+  await withFetch(() => jsonResponse({ count: -1, revision: "broken" }), async () => {
+    await assert.rejects(fetchOtherSessions(), /Invalid session review/);
+    await assert.rejects(signOutOtherSessions(review), /could not be confirmed/);
+  });
 });

@@ -3,7 +3,7 @@ import { LEGACY_HOUSEHOLD_ID, LEGACY_MEMBER_ID } from "../household/accessContex
 import { activeReceiptSessionKey } from "./keys";
 import { recoveredOutboxState, serializeOutboxPayload, type OutboxState } from "../offline/outbox";
 
-const DB_VERSION = 8;
+const DB_VERSION = 9;
 
 export type LocalMigrationConnection = Pick<
   SQLiteDatabase,
@@ -334,5 +334,23 @@ export async function migrateLocalDatabase(db: LocalMigrationDatabase): Promise<
       await writeSchemaVersion(transaction, 8);
     });
   }
-
+  if (currentVersion < 9) {
+    await db.withExclusiveTransactionAsync(async transaction => {
+      // Only a matching receipt row can prove who owns an ambiguous old pointer.
+      // Transfer markers contain no such identity. Leave those files and rows
+      // untouched, and let affected devices refresh their sync revisions.
+      const pointers = await transaction.getAllAsync<{ key: string; household_id: string; member_id: string }>(
+        `SELECT m.key, s.household_id, s.member_id
+           FROM receipt_sessions s JOIN local_meta m
+             ON m.key='active_receipt_session:' || s.household_id || ':' || s.member_id AND m.value=s.id
+          WHERE instr(s.household_id, ':') OR instr(s.member_id, ':')
+          GROUP BY m.key HAVING count(*)=1`,
+      );
+      for (const row of pointers) {
+        const key = activeReceiptSessionKey({ householdId: row.household_id, memberId: row.member_id });
+        await transaction.runAsync("UPDATE local_meta SET key=? WHERE key=?", key, row.key);
+      }
+      await writeSchemaVersion(transaction, 9);
+    });
+  }
 }

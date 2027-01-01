@@ -243,6 +243,15 @@ test("receipt intake routes enqueue asynchronous extraction without running it i
       "ensure", "read", "dispatch", "read",
     ]);
 
+    state = "failed";
+    const failedRetry = await app.inject({
+      method: "POST",
+      url: "/receipt-intakes/route-intake-001/retry",
+    });
+    assert.equal(failedRetry.statusCode, 202, failedRetry.body);
+    assert.equal(failedRetry.json<{ intake: ReceiptIntakeStatus }>().intake.state, "failed");
+    assert.deepEqual(calls.slice(-4), ["ensure", "read", "dispatch", "read"]);
+
     state = "completed";
     const completedRetry = await app.inject({
       method: "POST",

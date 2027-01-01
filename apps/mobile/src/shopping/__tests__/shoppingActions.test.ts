@@ -96,6 +96,37 @@ test("depletion replacement uses the durable movement command and only reports c
   assert.deepEqual(pending.messages, []);
 });
 
+test("recipe shopping preserves preview identity, servings, overrides, and durable request metadata", async () => {
+  const state = setup();
+  const overrides = [
+    { ingredientPath: ["sauce", "milk"], quantity: { value: 250, unit: "ml" as const } },
+    { ingredientPath: ["topping", "berries"], quantity: { value: 2, unit: "piece" as const } },
+  ];
+
+  await state.actions.addRecipe({
+    recipe: { id: "recipe:porridge", version: 7, name: "Oat porridge" },
+    servings: 4,
+  }, overrides);
+
+  const command = state.commands[0]!;
+  assert.deepEqual(command, {
+    action: "recipe",
+    recipeId: "recipe:porridge",
+    recipeVersion: 7,
+    request: {
+      operationId: "recipe-shopping-1",
+      eventAt: command.request.eventAt,
+      servings: 4,
+      overrides,
+    },
+  });
+  assert.equal(typeof command.request.eventAt, "string");
+  assert.equal(new Date(command.request.eventAt!).toISOString(), command.request.eventAt);
+  assert.deepEqual(parseShoppingCommand(command, command.request.operationId, command.request.eventAt!), command);
+  assert.deepEqual(state.messages, ["Added missing ingredients from Oat porridge to Shopping."]);
+  assert.equal(state.activity.busyRuns, 1);
+});
+
 test("Shopping refresh reloads new household purchases after reconciliation and reports complete success", async () => {
   const state = setup();
   const visiblePurchases: string[] = [];

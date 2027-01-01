@@ -1,3 +1,4 @@
+import type { PrintedLabelCommand } from "@groceries/contracts";
 import type { MovementItem, PantryItem } from "../api";
 import type { StockActionEvidence } from "@groceries/contracts";
 import type { OutboxRecord } from "../offline/outbox";
@@ -9,6 +10,7 @@ type InventoryMutationKind =
   | "relocate_lot"
   | "undo_movement"
   | "open_lot"
+  | "printed_label"
   | "printed_expiry"
   | "freshness_assessment";
 
@@ -110,7 +112,15 @@ export function createInventoryMutationWorkflow<Row extends OutboxRecord>(
     item: PantryItem,
     date: string,
     onApplied?: () => void,
+    labelType?: PrintedLabelCommand["labelType"],
   ): Promise<InventoryMutationOutcome> {
+    if (labelType) {
+      const expected = item.printedExpiry
+        ? { date: item.printedExpiry.date, revision: item.printedExpiry.revision ?? 0 } : null;
+      return runMutation("printed-label", "printed_label", {
+        lotId: item.lotId, date, labelType, expected,
+      }, onApplied);
+    }
     return runMutation("printed-expiry", "printed_expiry", {
       lotId: item.lotId,
       date,

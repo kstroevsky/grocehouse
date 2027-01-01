@@ -33,6 +33,7 @@ import {
   type ReceiptSessionRow,
 } from "../localDb";
 import type { ReplayDispatchResult } from "../offline/outbox";
+import type { NativeReceiptOcrResult } from "../../modules/receipt-ocr/src/ReceiptOcr.types";
 import { queuedChangeLabel } from "../offline/queuedChangesWorkflow";
 import { createReceiptConfirmationWorkflow } from "./review/receiptConfirmationWorkflow";
 import {
@@ -109,9 +110,11 @@ export interface MobileReceiptWorkflowState {
   setScreen(screen: "intake" | "review" | "kitchen"): void;
   receiptSourceAvailable: import("./intake/receiptIntakeWorkflow").ReceiptIntakeWorkflowRuntime["receiptSourceAvailable"];
   matchesAcceptedReceiptSource: import("./intake/receiptIntakeWorkflow").ReceiptIntakeWorkflowRuntime["matchesAcceptedReceiptSource"];
-  normalizeReceiptImage(source: { uri: string; originalName: string }): Promise<{ uri: string; originalName: string }>;
+  normalizeReceiptImage: typeof import("./intake/receiptSource").normalizeReceiptImageSource;
+  recognizeReceiptImage?(uri: string): Promise<NativeReceiptOcrResult>;
+  digestReceiptSource?(uri: string): { sha256: string; sizeBytes: number; contentType: "image/png" | "image/jpeg" };
   releaseNormalizedReceiptImage(uri: string): void;
-  retainReceiptSource(source: { uri: string; name: string }): { uri: string; name: string };
+  retainReceiptSource: typeof import("./intake/receiptSource").retainReceiptSource;
   releaseReceiptSource(uri: string): void;
   retainRecoveryPhotoSource(
     source: { uri: string; originalName: string },
@@ -192,6 +195,8 @@ export function createMobileReceiptWorkflowsFromBindings(
     queueManualRecovery: data.queueManualRecovery,
     replaceSessionSource: data.replaceSessionSource,
     normalizeReceiptImage: state.normalizeReceiptImage,
+    recognizeReceiptImage: state.recognizeReceiptImage,
+    digestReceiptSource: state.digestReceiptSource,
     releaseNormalizedReceiptImage: state.releaseNormalizedReceiptImage,
     retainReceiptSource: state.retainReceiptSource,
     releaseReceiptSource: state.releaseReceiptSource,
@@ -295,7 +300,12 @@ export function createMobileReceiptWorkflows(
     createManualSession: (evidence) => createManualReceiptSession(database, access, evidence),
     fetchIntakeStatus: fetchReceiptIntakeStatus,
     queueManualRecovery: (sessionId, evidence, expectedSource) => queueManualReceiptRecovery(database, access, sessionId, evidence, expectedSource),
-    replaceSessionSource: (sessionId, source) => replaceReceiptSessionSource(database, access, sessionId, source),
+    replaceSessionSource: async (sessionId, source) => {
+      // Hash outside the SQLite write transaction, only for a saved native attempt.
+      const queued = await outboxOperation(database, access, `receipt-draft:${sessionId}`);
+      const digest = queued?.kind === "receipt_native_create" ? state.digestReceiptSource?.(source.uri) : undefined;
+      return replaceReceiptSessionSource(database, access, sessionId, { ...source, digest });
+    },
     replaceQueuedReceiptDraftSource: (operationId, payload) => replaceReceiptDraftCreatePayload(
       database,
       access,

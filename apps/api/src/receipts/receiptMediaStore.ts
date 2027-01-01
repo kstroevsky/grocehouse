@@ -30,7 +30,12 @@ export interface ReceiptMediaStore {
     expectedSizeBytes: number,
   ): Promise<PersistedReceiptMedia>;
   read(storageKey: string, expectedSha256: string): Promise<Buffer>;
-  readStream(storageKey: string, expectedSha256: string, expectedSizeBytes: number): AsyncIterable<Buffer>;
+  readStream(
+    storageKey: string,
+    expectedSha256: string,
+    expectedSizeBytes: number,
+    signal?: AbortSignal,
+  ): AsyncIterable<Buffer>;
 }
 
 function storagePath(root: string, storageKey: string): string {
@@ -127,9 +132,14 @@ export function createLocalReceiptMediaStore(
       return buffer;
     },
 
-    async *readStream(storageKey, expectedSha256, expectedSizeBytes) {
+    async *readStream(storageKey, expectedSha256, expectedSizeBytes, signal) {
+      signal?.throwIfAborted();
       const path = storagePath(root, storageKey);
-      yield* verifyReceiptMediaStream(createReadStream(path), expectedSha256, expectedSizeBytes);
+      yield* verifyReceiptMediaStream(
+        createReadStream(path, signal ? { signal } : undefined),
+        expectedSha256,
+        expectedSizeBytes,
+      );
     },
   };
 }

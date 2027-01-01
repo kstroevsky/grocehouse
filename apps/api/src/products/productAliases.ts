@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
+import { normalizeProductAliasLabel, normalizeRetailerScope, parsePackageLabel, productAliasScope } from "@groceries/domain";
 import type { PurchaseLine, Quantity, ReceiptLineCandidate } from "@groceries/domain";
 import { LEGACY_HOUSEHOLD_ID } from "../household/accessContext.js";
 import type { DatabaseSession } from "../db/client.js";
+
+export { normalizeProductAliasLabel, normalizeRetailerScope, provisionalProductId } from "@groceries/domain";
 
 interface AliasRow extends Record<string, unknown> {
   store_name: string | null;
@@ -29,28 +32,6 @@ interface RejectionRow extends Record<string, unknown> {
   package_signature: string;
 }
 
-export function normalizeProductAliasLabel(value: string): string {
-  return value
-    .replace(/[Ää]/g, "ae")
-    .replace(/[Öö]/g, "oe")
-    .replace(/[Üü]/g, "ue")
-    .replace(/ß/g, "ss")
-    .replace(/ẞ/g, "SS")
-    .normalize("NFKD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, " ")
-    .trim();
-}
-
-export function normalizeRetailerScope(value: string): string {
-  const normalized = normalizeProductAliasLabel(value);
-  if (normalized === "e center" || normalized.startsWith("e center ")) return "e center";
-  if (normalized === "kaufland" || normalized.startsWith("kaufland ")) return "kaufland";
-  if (normalized === "edeka" || normalized.startsWith("edeka ")) return "edeka";
-  return normalized;
-}
-
 export function productPackageSignature(quantity?: Quantity | null): string {
   if (!quantity || !Number.isFinite(quantity.value) || quantity.value <= 0) return "";
 
@@ -66,20 +47,30 @@ export function productPackageSignature(quantity?: Quantity | null): string {
   return `${dimension}:${Number(normalized.toPrecision(12))}`;
 }
 
-export function provisionalProductId(storeName: string, rawLabel: string): string {
-  const scope = normalizeRetailerScope(storeName);
-  const label = normalizeProductAliasLabel(rawLabel);
-  return `ocr:${createHash("sha256").update(`${scope}\0${label}`).digest("hex").slice(0, 20)}`;
+// A total-only alias cannot establish a pack count. Use explicit receipt
+// structure only when it agrees with the reviewed quantity.
+function receiptSignature(rawText: string, quantity?: Quantity): string {
+  const total = productPackageSignature(quantity);
+  if (!total) return "";
+  const pack = parsePackageLabel(rawText, "receipt");
+  return pack?.count && productPackageSignature(pack.total) === total ? `${total}:pack:${pack.count}` : total;
+}
+
+// Rejections retain their original shop + label + total scope, including
+// decisions recorded before pack counts were part of positive matches.
+function rejectionScope(key: string): string {
+  return key.replace(/:pack:\d+$/, "");
 }
 
 function rowPackageSignature(row: {
   package_signature?: string;
+  raw_text?: string;
   package_quantity: number | string | null;
   package_unit: Quantity["unit"] | null;
 }): string {
   if (row.package_signature) return row.package_signature;
   if (row.package_quantity === null || !row.package_unit) return "";
-  return productPackageSignature({ value: Number(row.package_quantity), unit: row.package_unit });
+  return receiptSignature(row.raw_text ?? "", { value: Number(row.package_quantity), unit: row.package_unit });
 }
 
 function addMapping(map: Map<string, Set<string>>, key: string, productId: string) {
@@ -117,7 +108,7 @@ export async function resolveProductAliasesWithStats(
   lines: ReceiptLineCandidate[],
   householdId = LEGACY_HOUSEHOLD_ID,
 ): Promise<ProductAliasResolution> {
-  const normalizedStoreName = normalizeRetailerScope(storeName);
+  const normalizedStoreName = productAliasScope(storeName);
   const stockLines = lines.filter(
     (line) => line.role === "stock" && line.productId && isProvisionalProductId(line.productId),
   );
@@ -155,44 +146,44 @@ export async function resolveProductAliasesWithStats(
     const label = alias.normalized_label ?? normalizeProductAliasLabel(alias.raw_label);
     if (!label || isProvisionalProductId(alias.product_id)) continue;
     const key = `${normalizedStoreName}\0${label}\0${rowPackageSignature(alias)}`;
-    if (rejectedMappings.get(key)?.has(alias.product_id)) continue;
+    if (rejectedMappings.get(rejectionScope(key))?.has(alias.product_id)) continue;
     addMapping(aliasMappings, key, alias.product_id);
   }
 
-  const unresolvedKeys = new Set(
+  const historyKeys = new Set(
     stockLines
-      .map((line) => aliasKey(storeName, line.rawText, productPackageSignature(line.packageQuantity)))
-      .filter((key) => !aliasMappings.has(key)),
+      .map((line) => aliasKey(storeName, line.rawText, receiptSignature(line.rawText, line.packageQuantity)))
+      .filter((key) => (aliasMappings.get(key)?.size ?? 0) <= 1),
   );
   const historyMappings = new Map<string, Set<string>>();
 
-  if (unresolvedKeys.size > 0) {
+  if (historyKeys.size > 0) {
     const history = await db.query<HistoricalLineRow>(
-      `SELECT p.store_name, pl.raw_text, pl.product_id, pl.package_quantity, pl.package_unit
+      `SELECT DISTINCT p.store_name, pl.raw_text, pl.product_id, pl.package_quantity, pl.package_unit
          FROM purchases p
          JOIN purchase_lines pl ON pl.purchase_id=p.id
         WHERE lower(trim(p.store_name))=lower(trim($1)) AND p.household_id=$2
           AND pl.role='stock' AND pl.product_id IS NOT NULL
-          AND pl.product_id NOT LIKE 'ocr:%' AND pl.product_id NOT LIKE 'fixture:%'
-        ORDER BY p.purchased_at DESC, p.created_at DESC, pl.sequence`,
+          AND pl.product_id NOT LIKE 'ocr:%' AND pl.product_id NOT LIKE 'fixture:%'`,
       [storeName, householdId],
     );
 
     for (const line of history.rows) {
       if (normalizeRetailerScope(line.store_name) !== normalizedStoreName) continue;
       const key = aliasKey(line.store_name, line.raw_text, rowPackageSignature(line));
-      if (rejectedMappings.get(key)?.has(line.product_id)) continue;
-      if (unresolvedKeys.has(key)) addMapping(historyMappings, key, line.product_id);
+      if (rejectedMappings.get(rejectionScope(key))?.has(line.product_id)) continue;
+      if (historyKeys.has(key)) addMapping(historyMappings, key, line.product_id);
     }
   }
 
   const resolvedLines = lines.map((line) => {
     if (line.role !== "stock" || !line.productId || !isProvisionalProductId(line.productId)) return line;
-    const key = aliasKey(storeName, line.rawText, productPackageSignature(line.packageQuantity));
+    const key = aliasKey(storeName, line.rawText, receiptSignature(line.rawText, line.packageQuantity));
     const aliasProducts = aliasMappings.get(key);
     const historicalProducts = historyMappings.get(key);
-    const matches = aliasProducts ?? historicalProducts;
-    if (!matches || matches.size !== 1) return line;
+    // Even one confirmed alias can disagree with the exact shop's history.
+    const matches = new Set([...(aliasProducts ?? []), ...(historicalProducts ?? [])]);
+    if (matches.size !== 1) return line;
     const productResolution = aliasProducts ? "retailer_alias" as const : "receipt_history" as const;
     return {
       ...line,
@@ -202,7 +193,7 @@ export async function resolveProductAliasesWithStats(
   });
 
   const eligibleCount = stockLines.filter((line) => {
-    const key = aliasKey(storeName, line.rawText, productPackageSignature(line.packageQuantity));
+    const key = aliasKey(storeName, line.rawText, receiptSignature(line.rawText, line.packageQuantity));
     return (aliasMappings.get(key)?.size ?? 0) > 0 || (historyMappings.get(key)?.size ?? 0) > 0;
   }).length;
   const hitCount = resolvedLines.filter(
@@ -220,7 +211,7 @@ export async function recordProductAliasRejection(
   sourceDraftId: string,
   householdId = LEGACY_HOUSEHOLD_ID,
 ): Promise<void> {
-  const normalizedStoreName = normalizeRetailerScope(storeName);
+  const normalizedStoreName = productAliasScope(storeName);
   const normalizedLabel = normalizeProductAliasLabel(line.rawText);
   if (!normalizedStoreName || !normalizedLabel || isProvisionalProductId(productId)) return;
 
@@ -269,7 +260,7 @@ export async function learnProductAliases(
   confirmedAt: string,
   householdId = LEGACY_HOUSEHOLD_ID,
 ): Promise<void> {
-  const normalizedStoreName = normalizeRetailerScope(storeName);
+  const normalizedStoreName = productAliasScope(storeName);
   if (!normalizedStoreName) return;
 
   const confirmedMappings = new Map<string, { line: PurchaseLine; productIds: Set<string>; signature: string; label: string }>();
@@ -277,7 +268,7 @@ export async function learnProductAliases(
     if (line.role !== "stock" || !line.productId || isProvisionalProductId(line.productId)) continue;
     const label = normalizeProductAliasLabel(line.rawText);
     if (!label) continue;
-    const signature = productPackageSignature(line.packageQuantity);
+    const signature = receiptSignature(line.rawText, line.packageQuantity);
     const key = `${normalizedStoreName}\0${label}\0${signature}`;
     const mapping = confirmedMappings.get(key) ?? { line, productIds: new Set<string>(), signature, label };
     mapping.productIds.add(line.productId);
@@ -328,7 +319,67 @@ export async function learnProductAliases(
           AND normalized_label=$3
           AND package_signature=$4
           AND product_id=$5`,
-      [householdId, normalizedStoreName, mapping.label, mapping.signature, productId],
+      [householdId, normalizedStoreName, mapping.label, rejectionScope(mapping.signature), productId],
     );
+  }
+}
+
+// Suggestions are displayed for explicit review only. Never use this
+// comparison to resolve an alias, derive a product ID or change a price.
+function similarLabel(left: string, right: string): boolean {
+  const a = left.replaceAll(" ", "");
+  const b = right.replaceAll(" ", "");
+  if (Math.min(a.length, b.length) < 8 || Math.abs(a.length - b.length) > 1) return false;
+  // Preserve all numbers, decimal boundaries and any following units.
+  if (left.match(/\d.*/)?.[0] !== right.match(/\d.*/)?.[0]) return false;
+  if (a === b) return true;
+  let i = 0;
+  while (a[i] === b[i]) i++;
+  // Exactly one substitution, insertion or deletion, with no edit matrix.
+  return a.slice(i + Number(a.length >= b.length)) === b.slice(i + Number(b.length >= a.length));
+}
+
+export async function suggestReceiptAliases(
+  db: DatabaseSession,
+  householdId: string,
+  storeName: string,
+  lines: ReceiptLineCandidate[],
+): Promise<void> {
+  const store = productAliasScope(storeName);
+  const pending = lines.filter((line) => line.role === "stock" && line.confirmationState !== "confirmed"
+    && line.productId?.startsWith("ocr:") && !/^pf.*artikel$/iu.test(line.rawText.replace(/\s+/g, ""))
+    && normalizeProductAliasLabel(line.rawText).replaceAll(" ", "").length >= 8);
+  if (!store || !pending.length) return;
+
+  // Fetch one bounded retailer slice per draft. A partial slice could hide
+  // a conflicting match or rejection, so skip suggestions on overflow.
+  const mappings = await db.query<{
+    normalized_label: string; product_id: string; package_signature: string; rejected: boolean;
+  } & Record<string, unknown>>(
+    `SELECT a.normalized_label, a.product_id, a.package_signature, false AS rejected
+       FROM product_aliases a JOIN products p ON p.id=a.product_id
+      WHERE a.household_id=$1 AND a.normalized_store_name=$2 AND a.normalized_label IS NOT NULL
+        AND (p.owner_household_id IS NULL OR p.owner_household_id=$1)
+      UNION ALL
+     SELECT normalized_label, product_id, package_signature, true AS rejected
+       FROM product_alias_rejections
+      WHERE household_id=$1 AND normalized_store_name=$2
+      LIMIT 501`, [householdId, store],
+  );
+  if (mappings.rows.length > 500) return;
+  for (const line of pending) {
+    const label = normalizeProductAliasLabel(line.rawText);
+    const signature = receiptSignature(line.rawText, line.packageQuantity);
+    const matches = new Set<string>();
+    for (const entry of mappings.rows) {
+      if (entry.package_signature !== (entry.rejected ? rejectionScope(signature) : signature) || !similarLabel(label, entry.normalized_label)) continue;
+      if (entry.rejected || entry.normalized_label === label || isProvisionalProductId(entry.product_id)) {
+        matches.clear();
+        break;
+      }
+      matches.add(entry.product_id);
+      if (matches.size > 1) break;
+    }
+    if (matches.size === 1) line.suggestedProductId = [...matches][0];
   }
 }

@@ -1,5 +1,6 @@
 import type { ReceiptLineCandidate } from "@groceries/domain";
-import type { ReceiptLineQuantityCorrection, ReceiptReviewControlPressAction } from "@groceries/contracts";
+import { globalGtin } from "@groceries/contracts";
+import type { ReceiptPriceCheckCommand, ReviewedReceiptRole, ReceiptLineQuantityCorrection, ReceiptReviewControlPressAction } from "@groceries/contracts";
 import type {
   ExternalProductCandidate,
   ProductDetail,
@@ -113,10 +114,22 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
     runtime.setMessage("Updated purchase date");
   }
 
+  async function verifyPrices(command: ReceiptPriceCheckCommand): Promise<void> {
+    const context = activeContext(runtime);
+    if (!context || context.draftId !== command.draftId || context.draft.reviewRevision !== command.reviewRevision) {
+      throw new Error("Receipt changed. Check the prices again.");
+    }
+    const updated = await runtime.queue.queueReviewEdit("receipt_price_check", command);
+    if (!updated || !runtime.isCurrentDraft(context.sessionId, context.draftId)) return;
+    runtime.updateActiveDraft(updated);
+    runtime.setMessage(`Verified ${command.lineIds.length} prices`);
+  }
+
   async function saveReviewedAmount(
     line: ReceiptLineCandidate,
     paidMinor: number,
     textEntryCharacters: number,
+    reviewedRole?: ReviewedReceiptRole,
   ): Promise<void> {
     const context = activeContext(runtime);
     if (!context) return;
@@ -124,6 +137,7 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
       draftId: context.draftId,
       lineId: line.id,
       paidMinor,
+      ...(reviewedRole ? { reviewedRole } : {}),
       textEntryCharacters,
       reviewRevision: context.draft.reviewRevision,
     });
@@ -145,7 +159,9 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
     });
     if (!updated || !runtime.isCurrentDraft(context.sessionId, context.draftId)) return;
     runtime.updateActiveDraft(updated);
-    runtime.setMessage(`Corrected quantity for ${line.rawText}`);
+    runtime.setMessage(correction.verifiedPaidMinor !== undefined
+      ? `Reviewed one item and amount for ${line.rawText}`
+      : `Corrected quantity for ${line.rawText}`);
   }
 
   async function rememberProductIdentity(
@@ -198,6 +214,8 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
   ): Promise<void> {
     const context = activeContext(runtime);
     if (!context) return;
+    // Keep the scanner payload intact for replay, but do not queue an unusable lookup.
+    globalGtin(barcode, barcodeType);
     const result = await runtime.queue.queueProductLookup("receipt_barcode_lookup", {
       draftId: context.draftId,
       lineId: line.id,
@@ -382,6 +400,7 @@ export function createReceiptReviewWorkflow(runtime: ReceiptReviewWorkflowRuntim
     recordControlPress,
     savePrintedTotal,
     savePurchaseDate,
+    verifyPrices,
     saveReviewedAmount,
     saveReviewedQuantity,
     rememberProductIdentity,

@@ -48,7 +48,7 @@ export interface HouseholdTransferImportReader {
   chunks: AsyncIterable<Buffer>;
   // Reread a byte range of the staged archive. Consumers must first verify the
   // complete archive, and verify any reread content against its accepted digest.
-  readRange(start: number, end: number): AsyncIterable<Buffer>;
+  readRange(start: number, end: number, signal?: AbortSignal): AsyncIterable<Buffer>;
 }
 
 export class HouseholdTransferSessionNotFoundError extends Error {}
@@ -57,7 +57,11 @@ export class HouseholdTransferSessionConflictError extends Error {}
 export class HouseholdTransferArchiveTooLargeError extends Error {}
 
 export interface HouseholdTransferStore {
-  createExport(householdId: string, archive: Buffer | AsyncIterable<Buffer>): Promise<HouseholdTransferSessionDescriptor>;
+  createExport(
+    householdId: string,
+    archive: Buffer | AsyncIterable<Buffer>,
+    signal?: AbortSignal,
+  ): Promise<HouseholdTransferSessionDescriptor>;
   finalizeExportInput(
     inputScope: string,
     sessionId: string,
@@ -106,15 +110,20 @@ export function descriptor(metadata: HouseholdTransferSessionMetadata): Househol
   };
 }
 
+export function assertTransferSizeLimit(sizeBytes: number): void {
+  if (sizeBytes > HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES) {
+    const limitMiB = HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES / (1024 * 1024);
+    throw new HouseholdTransferArchiveTooLargeError(
+      `This backup exceeds the ${limitMiB} MiB transfer limit. Keep the original installation and its photos until you have a verified backup.`,
+    );
+  }
+}
+
 export function validateArchiveIdentity(sizeBytes: number, digest: string): void {
   if (!Number.isSafeInteger(sizeBytes) || sizeBytes <= 0) {
     throw new HouseholdTransferSessionValidationError("Transfer archive size must be a positive safe integer");
   }
-  if (sizeBytes > HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES) {
-    throw new HouseholdTransferArchiveTooLargeError(
-      `Transfer archive exceeds the ${HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES} byte staging limit`,
-    );
-  }
+  assertTransferSizeLimit(sizeBytes);
   if (!/^[a-f0-9]{64}$/.test(digest)) {
     throw new HouseholdTransferSessionValidationError("Transfer archive SHA-256 must be a lowercase digest");
   }
@@ -139,7 +148,7 @@ export function expectedChunkSize(metadata: HouseholdTransferSessionMetadata, in
 export function createImportReader(
   metadata: HouseholdTransferSessionMetadata,
   status: HouseholdTransferImportStatus,
-  readChunk: (index: number) => Promise<Buffer>,
+  readChunk: (index: number, signal?: AbortSignal) => Promise<Buffer>,
 ): HouseholdTransferImportReader {
   if (!status.complete) {
     throw new HouseholdTransferSessionConflictError(
@@ -162,13 +171,15 @@ export function createImportReader(
       throw new HouseholdTransferSessionValidationError("Transfer archive SHA-256 does not match the staged chunks");
     }
   }
-  async function* readRange(start: number, end: number): AsyncGenerator<Buffer> {
+  async function* readRange(start: number, end: number, signal?: AbortSignal): AsyncGenerator<Buffer> {
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start || end > metadata.sizeBytes) {
       throw new HouseholdTransferSessionValidationError("Transfer archive byte range is invalid");
     }
     for (let offset = start; offset < end;) {
+      signal?.throwIfAborted();
       const index = Math.floor(offset / metadata.chunkSizeBytes);
-      const chunk = await readChunk(index);
+      const chunk = await readChunk(index, signal);
+      signal?.throwIfAborted();
       if (chunk.length !== expectedChunkSize(metadata, index)) {
         throw new HouseholdTransferSessionValidationError(`Transfer chunk ${index} has an invalid staged size`);
       }

@@ -21,8 +21,8 @@
       [
         "expo-image-picker",
         {
-          "photosPermission": "Allow Groceries to choose receipt photos from your library.",
-          "cameraPermission": "Allow Groceries to take photos of receipts.",
+          "photosPermission": "Allow Groceries to choose receipt and package photos from your library.",
+          "cameraPermission": "Allow Groceries to photograph receipts and package labels.",
           "microphonePermission": false
         }
       ],

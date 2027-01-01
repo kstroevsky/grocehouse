@@ -80,6 +80,7 @@ export interface PreparedDishSummary {
 }
 
 export interface PreparedDishDetail extends PreparedDishSummary {
+  formerMembers?: Array<{ memberId: string; displayName: string }>;
   inputs: Array<{
     position: number;
     ingredientPath: string[];
@@ -258,7 +259,7 @@ export async function loadPreparedDish(
   const summary = (await queryPreparedDishes(db, householdId, preparationId))[0]?.summary;
   if (!summary) return undefined;
 
-  const [inputs, meals, closures] = await Promise.all([
+  const [inputs, meals, closures, former] = await Promise.all([
     db.query<{
       position: number | string;
       ingredient_path: string[] | string;
@@ -309,10 +310,22 @@ export async function loadPreparedDish(
         ORDER BY closed_at, id`,
       [householdId, preparationId],
     ),
+    db.query<{ memberId: string; displayName: string }>(
+      `SELECT d.member_id AS "memberId", m.display_name AS "displayName"
+         FROM household_departures d JOIN members m ON m.id=d.member_id
+        WHERE d.household_id=$1 AND (
+          EXISTS (SELECT 1 FROM recipe_meals r WHERE r.household_id=$1 AND r.preparation_id=$2
+                   AND d.member_id IN (r.member_id, r.recorded_by_member_id))
+          OR EXISTS (SELECT 1 FROM recipe_preparation_closures c WHERE c.household_id=$1
+                      AND c.preparation_id=$2 AND c.closed_by_member_id=d.member_id))
+        ORDER BY d.member_id`,
+      [householdId, preparationId],
+    ),
   ]);
 
   return {
     ...summary,
+    ...(former.rows.length ? { formerMembers: former.rows } : {}),
     inputs: inputs.rows.map((row) => ({
       position: Number(row.position),
       ingredientPath: jsonValue<string[]>(row.ingredient_path),
@@ -384,7 +397,7 @@ async function lockPreparedDish(
 
 async function requireHouseholdMember(db: DatabaseSession, householdId: string, memberId: string): Promise<void> {
   const membership = await db.query<{ member_id: string } & Record<string, unknown>>(
-    "SELECT member_id FROM household_memberships WHERE household_id=$1 AND member_id=$2",
+    "SELECT member_id FROM active_household_memberships WHERE household_id=$1 AND member_id=$2",
     [householdId, memberId],
   );
   if (!membership.rows[0]) throw apiError(404, `Household member ${memberId} was not found`);

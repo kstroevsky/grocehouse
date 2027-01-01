@@ -6,13 +6,22 @@ import { registerP1Routes, type P1RouteDependencies } from "./p1.js";
 
 export interface FastifyApiAppOptions {
   logger?: boolean;
+  pluginTimeout?: number;
   requiredMigrationNames: readonly string[];
   routeDependencies: P1RouteDependencies;
 }
 
 export async function createFastifyApiApp(db: Database, options: FastifyApiAppOptions) {
-  const app = Fastify({ logger: options.logger ?? false, forceCloseConnections: "idle" });
+  const app = Fastify({
+    logger: options.logger ?? false,
+    forceCloseConnections: "idle",
+    ...(options.pluginTimeout !== undefined ? { pluginTimeout: options.pluginTimeout } : {}),
+  });
 
+  // Set this before authentication, parsing or routing can return an error.
+  app.addHook("onRequest", async (_request, reply) => {
+    reply.header("cache-control", "no-store");
+  });
   await app.register(multipart, {
     limits: { files: 1, fileSize: 25 * 1024 * 1024 },
   });

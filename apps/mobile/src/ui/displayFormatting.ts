@@ -5,7 +5,7 @@ export function euro(minor: number): string {
 }
 
 export function quantity(value: number, unit: string): string {
-  const shown = Number.isInteger(value) ? String(value) : value.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+  const shown = Number.isInteger(value) ? String(value) : value.toFixed(unit === "kg" ? 3 : 2).replace(/0+$/, "").replace(/\.$/, "");
   return unit === "piece" ? `${shown}×` : `${shown} ${unit}`;
 }
 
@@ -31,7 +31,7 @@ export function priceBasisLabel(item: PriceHistoryItem): string {
 /** Price per comparable base unit, only where the saved basis supplies that unit. */
 export function paidUnitPrice(item: PriceHistoryItem): { minorPerUnit: number; unit: "piece" | "kg" | "l" } | null {
   const basis = item.basis;
-  if (!Number.isFinite(item.paidMinor) || item.paidMinor < 0
+  if (item.currency !== "EUR" || !Number.isSafeInteger(item.paidMinor) || item.paidMinor < 0
     || basis.paid.currency !== item.currency || basis.paid.minor !== item.paidMinor) return null;
 
   let baseQuantity: number;
@@ -40,10 +40,10 @@ export function paidUnitPrice(item: PriceHistoryItem): { minorPerUnit: number; u
     baseQuantity = basis.pieces;
     unit = "piece";
   } else if (basis.kind === "mass" && ["g", "kg"].includes(basis.quantity.unit)) {
-    baseQuantity = basis.quantity.unit === "g" ? basis.quantity.value / 1000 : basis.quantity.value;
+    baseQuantity = basis.quantity.unit === "g" ? basis.quantity.value : basis.quantity.value * 1000;
     unit = "kg";
   } else if (basis.kind === "volume" && ["ml", "l"].includes(basis.quantity.unit)) {
-    baseQuantity = basis.quantity.unit === "ml" ? basis.quantity.value / 1000 : basis.quantity.value;
+    baseQuantity = basis.quantity.unit === "ml" ? basis.quantity.value : basis.quantity.value * 1000;
     unit = "l";
   } else {
     // A receipt-line total or a package count without verified package size
@@ -52,7 +52,7 @@ export function paidUnitPrice(item: PriceHistoryItem): { minorPerUnit: number; u
   }
 
   if (!Number.isFinite(baseQuantity) || baseQuantity <= 0) return null;
-  const minorPerUnit = item.paidMinor / baseQuantity;
+  const minorPerUnit = item.paidMinor * (unit === "piece" ? 1 : 1000) / baseQuantity;
   if (!Number.isFinite(minorPerUnit)) return null;
   return { minorPerUnit, unit };
 }
@@ -66,7 +66,9 @@ export function paidUnitPriceLabel(item: PriceHistoryItem): string | null {
 }
 
 /** Compare only separate dated purchases for an exact product ID, store label and unit. */
-export function paidPriceChangeLabels(prices: readonly PriceHistoryItem[]): ReadonlyMap<string, string> {
+export function paidPriceComparisons(prices: readonly PriceHistoryItem[]) {
+  const increases = new Set<string>();
+  const ambiguous = new Set<PriceHistoryItem>();
   const labels = new Map<string, string>();
   type Comparable = { item: PriceHistoryItem; time: number; minorPerUnit: number };
   const groups = new Map<string, Comparable[]>();
@@ -91,6 +93,14 @@ export function paidPriceChangeLabels(prices: readonly PriceHistoryItem[]): Read
     for (let start = 0; start < group.length;) {
       let end = start + 1;
       while (end < group.length && group[end].time === group[start].time) end++;
+      // The detail label can show a specific earlier line. A filter must
+      // not infer a trend from a tie broken solely by observation ID.
+      if (end > start + 1) {
+        const tied = group.slice(start, end);
+        if (tied.some(entry => entry.minorPerUnit !== group[start].minorPerUnit)) {
+          for (const entry of tied) ambiguous.add(entry.item);
+        }
+      }
       for (let index = start; index < end; index++) {
         const current = group[index].item;
         let previous = newest?.item.purchaseLineId === current.purchaseLineId ? secondLine : newest;
@@ -134,6 +144,8 @@ export function paidPriceChangeLabels(prices: readonly PriceHistoryItem[]): Read
       const currentPrice = paidUnitPrice(current)!;
       const percent = ((currentPrice.minorPerUnit / previous.minorPerUnit) - 1) * 100;
       if (Number.isFinite(percent)) {
+        if (percent > 0 && current.purchaseLineId.trim() && previous.item.purchaseLineId.trim()
+          && !ambiguous.has(previous.item) && !ambiguous.has(current)) increases.add(current.id);
         if (percent === 0) change = " · unchanged";
         else if (Math.abs(percent) < 0.05) change = ` · less than 0.1% ${percent > 0 ? "higher" : "lower"}`;
         else change = ` · ${percent > 0 ? "+" : "−"}${new Intl.NumberFormat("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(Math.abs(percent))}%`;
@@ -141,5 +153,9 @@ export function paidPriceChangeLabels(prices: readonly PriceHistoryItem[]): Read
     }
     labels.set(current.id, `Earlier with matching store name · ${previous.item.observedAt.slice(0, 10)} · ${earlierLabel}${change}`);
   }
-  return labels;
+  return { labels, increases };
+}
+
+export function paidPriceChangeLabels(prices: readonly PriceHistoryItem[]): ReadonlyMap<string, string> {
+  return paidPriceComparisons(prices).labels;
 }

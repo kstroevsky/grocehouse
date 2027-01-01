@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Text, TextInput, View } from "react-native";
 import { receiptLineQuantityCorrectionSchema, type ReceiptLineQuantityCorrection } from "@groceries/contracts";
-import type { Quantity, ReceiptLineCandidate, Unit } from "@groceries/domain";
+import { purchasedPackTotal, type Quantity, type ReceiptLineCandidate, type Unit } from "@groceries/domain";
 import { Button, SmallButton } from "../../ui/appControls";
 import { styles } from "../../ui/appStyles";
-import { quantity } from "../../ui/displayFormatting";
+import { euro, quantity } from "../../ui/displayFormatting";
 
 const units: Unit[] = ["piece", "g", "kg", "ml", "l"];
 
@@ -40,11 +40,20 @@ export function ReceiptQuantityEditor(props: {
   line: ReceiptLineCandidate;
   disabled?: boolean;
   reviewRevision?: number;
+  allowSingle?: boolean;
+  onEditing?: (key: string, active: boolean) => void;
   onSave?: (line: ReceiptLineCandidate, correction: ReceiptLineQuantityCorrection, reviewRevision: number) => Promise<boolean>;
 }) {
   const { line } = props;
   const [editingRevision, setEditingRevision] = useState<number | null>(null);
   const editing = editingRevision !== null;
+  const { onEditing } = props;
+  useEffect(() => {
+    if (!editing || !onEditing) return;
+    const key = "quantity-" + line.id;
+    onEditing(key, true);
+    return () => onEditing(key, false);
+  }, [editing, line.id, onEditing]);
   const [value, setValue] = useState("");
   const [unit, setUnit] = useState<Unit>("piece");
   const [hasPackage, setHasPackage] = useState(false);
@@ -55,6 +64,8 @@ export function ReceiptQuantityEditor(props: {
     acquisitionQuantity: parseQuantity(value, unit),
     packageQuantity: showPackage ? parseQuantity(packageValue, packageUnit) : null,
   });
+  const total = correction.success && correction.data.packageQuantity
+    ? purchasedPackTotal(correction.data.acquisitionQuantity, correction.data.packageQuantity) : undefined;
   const unchanged = correction.success
     && line.acquisitionQuantity?.value === correction.data.acquisitionQuantity.value
     && line.acquisitionQuantity?.unit === correction.data.acquisitionQuantity.unit
@@ -75,6 +86,16 @@ export function ReceiptQuantityEditor(props: {
       <Text style={styles.note}>Acquired: {line.acquisitionQuantity
         ? quantity(line.acquisitionQuantity.value, line.acquisitionQuantity.unit) : "Unknown"}
         {line.packageQuantity ? ` · Package size: ${quantity(line.packageQuantity.value, line.packageQuantity.unit)}` : ""}</Text>
+      {editable && !editing && props.allowSingle ? (
+        <Button label={`Save 1 item at ${euro(line.paidAmount.minor)}`} disabled={props.disabled}
+          onPress={() => {
+            if (props.reviewRevision === undefined || !props.onSave) return;
+            void props.onSave(line, {
+              acquisitionQuantity: { value: 1, unit: "piece" }, packageQuantity: null,
+              verifiedPaidMinor: line.paidAmount.minor,
+            }, props.reviewRevision);
+          }} />
+      ) : null}
       {editable && !editing ? (
         <SmallButton label={`Correct quantity for ${line.rawText}`} text="Correct quantity" disabled={props.disabled} onPress={beginEdit} />
       ) : null}
@@ -91,6 +112,17 @@ export function ReceiptQuantityEditor(props: {
               {showPackage ? (
                 <QuantityField label={`Size of one package for ${line.rawText}`} value={packageValue} unit={packageUnit}
                   disabled={props.disabled} onChangeValue={setPackageValue} onChangeUnit={setPackageUnit} />
+              ) : null}
+              {total && total.value <= 1_000_000 ? (
+                <View>
+                  <Text style={styles.note}>If the receipt counts whole packs, you can track the total instead. Check it before saving.</Text>
+                  <SmallButton label={`Use total ${total.value} ${total.unit}`} text={`Use total ${total.value} ${total.unit}`}
+                    disabled={props.disabled} onPress={() => {
+                      setValue(String(total.value));
+                      setUnit(total.unit);
+                      setHasPackage(false);
+                    }} />
+                </View>
               ) : null}
             </>
           ) : (

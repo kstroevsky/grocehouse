@@ -46,6 +46,7 @@ function runtime(overrides: Partial<ReceiptReviewActionsRuntime> = {}) {
       savePurchaseDate: async (purchasedAt) => {
         calls.push(`purchase-date:${purchasedAt}`);
       },
+      verifyPrices: async () => undefined,
       saveReviewedAmount: async (_, paidMinor, textEntryCharacters) => {
         calls.push(`amount:${paidMinor}:${textEntryCharacters}`);
       },

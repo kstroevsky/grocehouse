@@ -1,8 +1,9 @@
 import { receiptDraftSchema } from "@groceries/contracts";
 import type { ReceiptDraft } from "@groceries/domain";
-import type {
-  ReceiptExtractionStrategy,
-  ReceiptExtractorIdentity,
+import {
+  RECEIPT_EXTRACTION_MAX_INFERENCE_TIMEOUT_MS,
+  type ReceiptExtractionStrategy,
+  type ReceiptExtractorIdentity,
 } from "./receiptExtraction.js";
 
 export type RemoteReceiptExtractionFetcher = (
@@ -10,7 +11,7 @@ export type RemoteReceiptExtractionFetcher = (
   init?: RequestInit,
 ) => Promise<Response>;
 
-const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+export const DEFAULT_REMOTE_RECEIPT_EXTRACTION_TIMEOUT_MS = 30_000;
 const DEFAULT_MAX_RESPONSE_BYTES = 1024 * 1024;
 
 export interface RemoteReceiptExtractionOptions {
@@ -20,6 +21,82 @@ export interface RemoteReceiptExtractionOptions {
   timeoutMs?: number;
   maxResponseBytes?: number;
   fetcher?: RemoteReceiptExtractionFetcher;
+}
+
+export interface RemoteReceiptExtractionEnvironment {
+  RECEIPT_INFERENCE_ENDPOINT?: string;
+  RECEIPT_INFERENCE_TOKEN?: string;
+  RECEIPT_INFERENCE_PROVIDER?: string;
+  RECEIPT_INFERENCE_MODEL?: string;
+  RECEIPT_INFERENCE_PARSER_VERSION?: string;
+  RECEIPT_INFERENCE_TIMEOUT_MS?: string;
+}
+
+export type ResolvedRemoteReceiptExtractionOptions = Omit<RemoteReceiptExtractionOptions, "fetcher">;
+
+function optionalPositiveInteger(value: string | undefined, name: string, maximum?: number): number | undefined {
+  if (value === undefined || value.trim() === "") return undefined;
+  const parsed = Number(value);
+  if (!Number.isInteger(parsed) || parsed <= 0) {
+    throw new Error(`${name} must be a positive integer`);
+  }
+  if (maximum !== undefined && parsed > maximum) {
+    throw new Error(`${name} must not exceed ${maximum}`);
+  }
+  return parsed;
+}
+
+export function resolveRemoteReceiptExtractionOptions(
+  env: Readonly<RemoteReceiptExtractionEnvironment>,
+): ResolvedRemoteReceiptExtractionOptions | undefined {
+  const configuredValues = [
+    env.RECEIPT_INFERENCE_ENDPOINT,
+    env.RECEIPT_INFERENCE_TOKEN,
+    env.RECEIPT_INFERENCE_PROVIDER,
+    env.RECEIPT_INFERENCE_MODEL,
+    env.RECEIPT_INFERENCE_PARSER_VERSION,
+    env.RECEIPT_INFERENCE_TIMEOUT_MS,
+  ];
+  if (!configuredValues.some((value) => value !== undefined && value.length > 0)) return undefined;
+
+  const endpoint = env.RECEIPT_INFERENCE_ENDPOINT?.trim();
+  const provider = env.RECEIPT_INFERENCE_PROVIDER?.trim();
+  const parserVersion = env.RECEIPT_INFERENCE_PARSER_VERSION?.trim();
+  const model = env.RECEIPT_INFERENCE_MODEL?.trim();
+  const timeoutMs = optionalPositiveInteger(
+    env.RECEIPT_INFERENCE_TIMEOUT_MS,
+    "RECEIPT_INFERENCE_TIMEOUT_MS",
+    RECEIPT_EXTRACTION_MAX_INFERENCE_TIMEOUT_MS,
+  );
+  if (!endpoint || !provider || !parserVersion) {
+    throw new Error("Receipt inference configuration is incomplete");
+  }
+  let endpointUrl: URL;
+  try {
+    endpointUrl = new URL(endpoint);
+  } catch {
+    throw new Error("RECEIPT_INFERENCE_ENDPOINT must be an absolute HTTP or HTTPS URL");
+  }
+  if (
+    (endpointUrl.protocol !== "http:" && endpointUrl.protocol !== "https:")
+    || endpointUrl.username.length > 0
+    || endpointUrl.password.length > 0
+  ) {
+    throw new Error("RECEIPT_INFERENCE_ENDPOINT must be an absolute HTTP or HTTPS URL without embedded credentials");
+  }
+
+  return {
+    endpoint,
+    ...(env.RECEIPT_INFERENCE_TOKEN?.trim()
+      ? { bearerToken: env.RECEIPT_INFERENCE_TOKEN.trim() }
+      : {}),
+    identity: {
+      provider,
+      parserVersion,
+      ...(model ? { model } : {}),
+    },
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+  };
 }
 
 function positiveInteger(value: number, name: string): number {
@@ -34,13 +111,36 @@ async function readResponseJson(response: Response, maxResponseBytes: number): P
   if (contentLength !== null) {
     const declaredBytes = Number(contentLength);
     if (Number.isFinite(declaredBytes) && declaredBytes > maxResponseBytes) {
+      await response.body?.cancel().catch(() => undefined);
       throw new Error(`Remote receipt extraction response exceeded ${maxResponseBytes} bytes`);
     }
   }
 
-  const bytes = new Uint8Array(await response.arrayBuffer());
-  if (bytes.byteLength > maxResponseBytes) {
-    throw new Error(`Remote receipt extraction response exceeded ${maxResponseBytes} bytes`);
+  const reader = response.body?.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  if (reader) {
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        totalBytes += value.byteLength;
+        if (totalBytes > maxResponseBytes) {
+          await reader.cancel().catch(() => undefined);
+          throw new Error(`Remote receipt extraction response exceeded ${maxResponseBytes} bytes`);
+        }
+        chunks.push(value.slice());
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  const bytes = new Uint8Array(totalBytes);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
   }
 
   try {
@@ -55,7 +155,10 @@ async function readResponseJson(response: Response, maxResponseBytes: number): P
 export function createRemoteReceiptExtractionStrategy(
   options: RemoteReceiptExtractionOptions,
 ): ReceiptExtractionStrategy {
-  const timeoutMs = positiveInteger(options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS, "timeoutMs");
+  const timeoutMs = positiveInteger(
+    options.timeoutMs ?? DEFAULT_REMOTE_RECEIPT_EXTRACTION_TIMEOUT_MS,
+    "timeoutMs",
+  );
   const maxResponseBytes = positiveInteger(
     options.maxResponseBytes ?? DEFAULT_MAX_RESPONSE_BYTES,
     "maxResponseBytes",
@@ -88,6 +191,7 @@ export function createRemoteReceiptExtractionStrategy(
       }
 
       if (!response.ok) {
+        await response.body?.cancel().catch(() => undefined);
         throw new Error(`Remote receipt extraction failed with HTTP ${response.status}`);
       }
 

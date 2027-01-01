@@ -1,8 +1,9 @@
+import { parseEuroMinorInput } from "../receipts/receiptAmount";
 import { StatusBar } from "expo-status-bar";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Image, ScrollView, Text, TextInput, View } from "react-native";
-import type { ReceiptLineCandidate } from "@groceries/domain";
-import type { ReceiptLineQuantityCorrection } from "@groceries/contracts";
+import { productAliasScope, allowsReceiptRoleReview, ANDROID_COLUMN_REVIEW_VERSION, type ReceiptLineCandidate } from "@groceries/domain";
+import type { ReceiptPriceCheckCommand, ReviewedReceiptRole, ReceiptLineQuantityCorrection } from "@groceries/contracts";
 import type {
   ExternalProductCandidate,
   ProductDetail,
@@ -11,6 +12,8 @@ import type {
   RecoveryPhoto,
   ReviewDraft,
 } from "../api";
+import { RepeatedPriceChecks } from "../receipts/review/RepeatedPriceChecks";
+import { ReceiptPriceStrip } from "../receipts/review/ReceiptPriceStrip";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 import { euro } from "../ui/displayFormatting";
@@ -64,7 +67,8 @@ export function ReceiptReviewScreen(props: {
     productId: string;
   }) => Promise<boolean>;
   onRejectRecoveryEvidence: (photo: RecoveryPhoto, candidate: RecoveryCandidate) => Promise<boolean>;
-  onSaveReviewedAmount: (line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number) => Promise<void>;
+  onVerifyPrices?: (command: ReceiptPriceCheckCommand) => Promise<boolean>;
+  onSaveReviewedAmount: (line: ReceiptLineCandidate, paidMinor: number, textEntryCharacters: number, reviewedRole?: ReviewedReceiptRole) => Promise<void>;
   onSaveReviewedQuantity: (line: ReceiptLineCandidate, correction: ReceiptLineQuantityCorrection, reviewRevision: number) => Promise<boolean>;
   onSavePrintedTotal: (printedTotalMinor: number, textEntryCharacters: number) => Promise<void>;
   onSavePurchaseDate: (purchasedAt: string) => Promise<void>;
@@ -76,6 +80,14 @@ export function ReceiptReviewScreen(props: {
   onBack: () => void;
 }) {
   const model = receiptReviewScreenModel(props.draft);
+  const scroll = useRef<ScrollView>(null);
+  const reviewTop = useRef(0);
+  const [editing, setEditing] = useState<string[]>([]);
+  const onEditing = useCallback((key: string, active: boolean) => {
+    setEditing((keys) => active ? [...keys, key] : keys.filter((id) => id !== key));
+  }, []);
+  const nextPrice = props.sourceAvailable && props.draft.parser.provider === "android-mlkit-latin"
+    ? model.needsReview[0] : undefined;
   const readOnly = props.busy || props.savedOffline;
   const pendingDetection = props.recoveryPhotos.some((photo) => photo.detection?.state === "in_progress");
   const pollRecoveryEvidence = useRef(props.onPollRecoveryEvidence);
@@ -142,8 +154,24 @@ export function ReceiptReviewScreen(props: {
   return (
     <View style={styles.screen}>
       <StatusBar style="dark" />
-      <ScrollView testID="receipt-review-scroll" style={{ flex: 1 }} contentContainerStyle={styles.content}>
+      <ScrollView ref={scroll} testID="receipt-review-scroll" style={{ flex: 1 }} contentContainerStyle={styles.content}>
         <Text accessibilityRole="header" style={styles.title}>{props.draft.parser.provider === "manual-entry" ? "Review manual purchase" : "Review receipt"}</Text>
+        {(props.draft.parser.version === ANDROID_COLUMN_REVIEW_VERSION || allowsReceiptRoleReview(props.draft.parser.version)) ? (
+          <Text style={styles.warningText}>
+            Check each row against the receipt image. Save each amount, including deposits and discounts. Enter any unknown quantities before approving those items.
+          </Text>
+        ) : null}
+        {nextPrice?.sourceRegion?.price ? (
+          <Button
+            label={`Check prices · ${model.needsReview.length} left`}
+            secondary disabled={props.busy}
+            onPress={() => scroll.current?.scrollTo({ y: Math.max(0, reviewTop.current - 16), animated: true })}
+          />
+        ) : null}
+        {props.sourceAvailable && props.onVerifyPrices && !readOnly && !editing.length && !props.confirmationNeedsRecovery ? (
+          <RepeatedPriceChecks key={JSON.stringify([props.draft.id, props.draft.reviewRevision, props.sourceUri])}
+            draft={props.draft} uri={props.sourceUri} disabled={readOnly} onVerify={props.onVerifyPrices} />
+        ) : null}
         {props.savedOffline ? (
           <View style={styles.card}>
             <Text accessibilityRole="alert" style={styles.warningText}>
@@ -226,7 +254,9 @@ export function ReceiptReviewScreen(props: {
 
         <View style={styles.card}>
           <Text style={styles.sectionTitle}>Product matching</Text>
-          <Text style={styles.note}>Confirmed matches from this retailer are applied automatically. Save new labels or link them to an existing product. Changes are learned after purchase confirmation.</Text>
+          <Text style={styles.note}>{productAliasScope(props.draft.storeName)
+            ? "Grocehouse can reuse confirmed matches from this retailer. New matches are learned when you confirm the purchase."
+            : "The store is unknown. Choose Match to search saved products or Open Food Facts. Grocehouse won’t apply or save retailer matches for this receipt."}</Text>
           <Button
             label={props.showProductMatching
               ? "Hide product matching"
@@ -285,15 +315,30 @@ export function ReceiptReviewScreen(props: {
           />
         ) : null}
 
-        <ReviewSection
-          title="Needs review"
-          lines={model.needsReview}
-          onSaveAmount={props.onSaveReviewedAmount}
-          reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity}
-          disabled={readOnly}
-        />
-        <ReviewSection title="Ready to approve" lines={model.readyForConfirmation} reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity} disabled={readOnly} />
-        <ReviewSection title="Pending · unresolved evidence" lines={model.unresolvedEvidence} reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity} disabled={readOnly} />
+        {model.needsReview.length > 0 ? (
+          <View onLayout={(event) => { reviewTop.current = event.nativeEvent.layout.y; }}>
+            {nextPrice?.sourceRegion?.price ? (
+              <>
+                <Text accessibilityLiveRegion="polite" style={styles.strong}>
+                  Row {nextPrice.sequence} · {model.needsReview.length} left to check
+                </Text>
+                <ReceiptPriceStrip key={props.sourceUri} uri={props.sourceUri} line={nextPrice} />
+              </>
+            ) : null}
+            <ReviewSection
+              title="Needs review"
+              onEditing={onEditing}
+              parserVersion={props.draft.parser.version}
+              lines={model.needsReview}
+              allowRoleChoice={allowsReceiptRoleReview(props.draft.parser.version)}
+              onSaveAmount={props.onSaveReviewedAmount}
+              reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity}
+              disabled={readOnly}
+            />
+          </View>
+        ) : null}
+        <ReviewSection onEditing={onEditing} title="Ready to approve" lines={model.readyForConfirmation} reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity} disabled={readOnly} />
+        <ReviewSection onEditing={onEditing} title="Pending · unresolved evidence" lines={model.unresolvedEvidence} reviewRevision={props.draft.reviewRevision} onSaveQuantity={props.onSaveReviewedQuantity} disabled={readOnly} />
         <ReviewSection title="Confirmed" lines={model.confirmedLines} />
 
         {props.confirmationNeedsRecovery ? (
@@ -395,13 +440,4 @@ function EditablePrintedTotal(props: {
       </View>
     </View>
   );
-}
-
-function parseEuroMinorInput(value: string): number | undefined {
-  const match = /^(\d+)(?:[.,](\d{1,2}))?$/.exec(value.trim());
-  if (!match) return undefined;
-  const major = Number(match[1]);
-  const cents = Number((match[2] ?? "").padEnd(2, "0"));
-  const minor = major * 100 + cents;
-  return Number.isSafeInteger(minor) ? minor : undefined;
 }

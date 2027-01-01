@@ -229,13 +229,7 @@ export async function cookRecipe(
     const recipe = await loadRecipeDefinition(tx, access.householdId, recipeId, recipeVersion);
     if (!recipe) throw apiError(404, `Recipe ${recipeId}@${recipeVersion} was not found`);
 
-    const preview = await previewRecipe(tx, access.householdId, recipe, body.servings, body.overrides ?? []);
-    if (preview.demand.issues.length > 0) {
-      throw apiError(409, `Recipe demand is unresolved: ${preview.demand.issues.map((issue) => issue.kind).join(", ")}`);
-    }
-
     const preparedAt = body.eventAt ?? new Date().toISOString();
-    const demandByPath = new Map(preview.availability.demands.map((demand) => [pathKey(demand.ingredientPath), demand]));
     const linkedInputs = body.inputs.filter((input) => "linkedMovementId" in input);
     const linked = await loadAndLockLinkedMovements(
       tx,
@@ -271,6 +265,15 @@ export async function cookRecipe(
       return [input.lotId];
     });
     const lots = await loadAndLockLots(tx, access.householdId, lotIds);
+    // A separate statement after acquiring the locks sees a competing committed assessment.
+    const preview = await previewRecipe(tx, access.householdId, recipe, body.servings, body.overrides ?? []);
+    if (preview.demand.issues.length > 0) {
+      throw apiError(409, `Recipe demand is unresolved: ${preview.demand.issues.map((issue) => issue.kind).join(", ")}`);
+    }
+
+    const demandByPath = new Map(preview.availability.demands.map((demand) => [pathKey(demand.ingredientPath), demand]));
+    const candidates = new Map(preview.availability.demands.flatMap(demand =>
+      demand.candidateLots.map(candidate => [candidate.lotId, candidate] as const)));
     const expectedByLot = new Map<string, number>();
     const deductionByLot = new Map<string, number>();
     const convertedByDemand = new Map<string, number>();
@@ -315,6 +318,11 @@ export async function cookRecipe(
         if (lot.freshness_assessment === "spoiled") {
           throw apiError(409, `Lot ${lotId} is marked spoiled`);
         }
+        const candidate = candidates.get(lotId);
+        if (candidate?.checkDate) throw apiError(409, `Lot ${lotId} needs a date check`);
+        if ("expectedEvidence" in input && input.expectedEvidence !== undefined && input.expectedEvidence !== candidate?.evidence) {
+          throw apiError(409, `Lot ${lotId} evidence changed. Refresh Kitchen before cooking.`);
+        }
         const priorExpected = expectedByLot.get(lotId);
         if (priorExpected !== undefined && Math.abs(priorExpected - expectedRemaining) > EPSILON) {
           throw apiError(400, `Lot ${lotId} has conflicting expected remaining quantities`);
@@ -323,6 +331,7 @@ export async function cookRecipe(
         if (Math.abs(currentRemaining - expectedRemaining) > EPSILON) {
           throw apiError(409, `Lot ${lotId} changed from expected ${expectedRemaining} to ${currentRemaining} ${unit}`);
         }
+        if (!candidate) throw apiError(409, `Lot ${lotId} is no longer available for cooking`);
       } else {
         expectedRemaining = currentRemaining;
       }

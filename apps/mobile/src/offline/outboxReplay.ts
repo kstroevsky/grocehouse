@@ -1,3 +1,5 @@
+import { receiptOriginalDigest } from "@groceries/contracts";
+import { matchesNativeIntake } from "../receipts/intake/createNativeReceiptSubmission";
 import {
   ApiRequestError,
   createShoppingIntent,
@@ -25,9 +27,11 @@ import {
   chooseDraftLineSearchProduct,
   correctStock,
   createImageDraft,
+  createNativeImageDraft,
   createManualReceiptDraft,
   fetchDraft,
   fetchRecoveryPhotos,
+  ReceiptIntakePendingError,
   fetchReceiptIntakeStatus,
   recoverFailedReceiptIntake,
   createStocktake,
@@ -44,6 +48,7 @@ import {
   stockAction,
   relocateLot,
   undoMovement,
+  verifyReceiptPrices,
   updateDraftLineAmount,
   updateDraftLineQuantity,
   updateDraftPrintedTotal,
@@ -85,9 +90,11 @@ interface MobileReplayTransportDependencies {
   receiptSourceAvailable(uri: string): boolean;
   retryAcceptedReceiptIntake(sessionId: string): Promise<unknown | null>;
   createImageDraft(args: Parameters<typeof createImageDraft>[0]): Promise<unknown>;
+  createNativeImageDraft(args: Parameters<typeof createNativeImageDraft>[0]): Promise<unknown>;
   createManualReceiptDraft: typeof createManualReceiptDraft;
   fetchDraft: typeof fetchDraft;
   fetchRecoveryPhotos: typeof fetchRecoveryPhotos;
+  verifyReceiptPrices: typeof verifyReceiptPrices;
   updateDraftLineQuantity: typeof updateDraftLineQuantity;
   fetchReceiptIntakeStatus: typeof fetchReceiptIntakeStatus;
   recoverFailedReceiptIntake: typeof recoverFailedReceiptIntake;
@@ -118,6 +125,7 @@ export function createMobileReplayTransport(
   const receiptSourceAvailable = overrides.receiptSourceAvailable ?? (() => true);
   const retryAcceptedIntake = overrides.retryAcceptedReceiptIntake ?? retryAcceptedReceiptIntake;
   const createReceiptDraft = overrides.createImageDraft ?? createImageDraft;
+  const createNativeReceiptDraft = overrides.createNativeImageDraft ?? createNativeImageDraft;
   const uploadReceiptRecoveryPhoto = overrides.uploadRecoveryPhoto ?? uploadRecoveryPhoto;
 
   return {
@@ -186,16 +194,33 @@ export function createMobileReplayTransport(
         throw new Error("Manual purchase saved on server; review could not be loaded", { cause: reason });
       }
     },
-    recoverFailedReceiptIntake: async (intakeId, args) => {
+    recoverFailedReceiptIntake: async ({ sessionId, uri, nativeSubmission, evidence }, operationId) => {
+      const originalDigest = receiptOriginalDigest(uri);
+      async function readIntake() {
+        const intake = await (overrides.fetchReceiptIntakeStatus ?? fetchReceiptIntakeStatus)(sessionId);
+        if (intake.intakeId !== sessionId) throw new Error("Recovered receipt intake identity changed");
+        if (intake.originalSha256 !== originalDigest || (nativeSubmission && !matchesNativeIntake(nativeSubmission, intake))) {
+          throw new InvalidOutboxOperationError("Accepted receipt differs from queued recovery evidence");
+        }
+        return intake;
+      }
+
+      // A retry or transferred command can arrive after another device completed the intake.
+      const prior = nativeSubmission || originalDigest ? await readIntake() : undefined;
       let draftId: string;
-      try {
-        draftId = (await (overrides.recoverFailedReceiptIntake ?? recoverFailedReceiptIntake)(intakeId, args)).id;
-      } catch (reason) {
-        if (!(reason instanceof ApiRequestError) || reason.status !== 409) throw reason;
-        // Another extraction or recovery may have won the intake row lock.
-        const intake = await (overrides.fetchReceiptIntakeStatus ?? fetchReceiptIntakeStatus)(intakeId);
-        if (intake.intakeId !== intakeId || intake.state !== "completed" || !intake.draftId) throw reason;
-        draftId = intake.draftId;
+      if (prior && prior.state !== "failed") {
+        if (prior.state !== "completed" || !prior.draftId) throw new ReceiptIntakePendingError(prior);
+        draftId = prior.draftId;
+      } else {
+        try {
+          const recover = overrides.recoverFailedReceiptIntake ?? recoverFailedReceiptIntake;
+          draftId = (await recover(sessionId, { ...evidence, operationId })).id;
+        } catch (reason) {
+          if (!(reason instanceof ApiRequestError) || reason.status !== 409) throw reason;
+          const winner = await readIntake();
+          if (winner.state !== "completed" || !winner.draftId) throw reason;
+          draftId = winner.draftId;
+        }
       }
       const draft = await (overrides.fetchDraft ?? fetchDraft)(draftId);
       if (draft.id !== draftId) throw new Error("Recovered receipt review identity changed");
@@ -203,13 +228,43 @@ export function createMobileReplayTransport(
     },
     confirmPurchase: ({ draftId, reviewRevision, productMatchRevision, lineIds, operationId, eventAt }) =>
       confirmDraft({ id: draftId, reviewRevision, productMatchRevision }, operationId, lineIds, eventAt),
-    createReceiptDraft: async ({ sessionId, uri, originalName, operationId, attempts }) => {
-      if (attempts > 0) {
+    createReceiptDraft: async ({ sessionId, uri, originalName, nativeSubmission, operationId, attempts }) => {
+      const originalDigest = receiptOriginalDigest(uri);
+      if (attempts > 0 && (nativeSubmission || originalDigest)) {
+        const intake = await (overrides.fetchReceiptIntakeStatus ?? fetchReceiptIntakeStatus)(sessionId)
+          .catch((error: unknown) => {
+            if (error instanceof ApiRequestError && error.status === 404) return null;
+            throw error;
+          });
+        if (intake && (intake.intakeId !== sessionId || intake.originalSha256 !== originalDigest)) {
+          throw new InvalidOutboxOperationError("Accepted receipt original differs from queued evidence");
+        }
+        if (intake && !nativeSubmission) {
+          const accepted = await retryAcceptedIntake(sessionId);
+          if (accepted) return accepted;
+        }
+        if (intake && nativeSubmission) {
+          if (!matchesNativeIntake(nativeSubmission, intake)) {
+            throw new InvalidOutboxOperationError("Accepted receipt differs from queued native evidence");
+          }
+          if (intake.state === "failed") throw new InvalidOutboxOperationError("Native receipt needs manual recovery");
+          if (intake.state !== "completed" || !intake.draftId) throw new ReceiptIntakePendingError(intake);
+          const draft = await (overrides.fetchDraft ?? fetchDraft)(intake.draftId);
+          if (draft.id !== intake.draftId) throw new Error("Native receipt review identity changed");
+          return draft;
+        }
+      }
+      if (attempts > 0 && !nativeSubmission && !originalDigest) {
         const acceptedDraft = await retryAcceptedIntake(sessionId);
         if (acceptedDraft) return acceptedDraft;
       }
-      if (!receiptSourceAvailable(uri)) {
+      if (!receiptSourceAvailable(uri) || (originalDigest && !receiptSourceAvailable(uri + ".heic"))) {
         throw new InvalidOutboxOperationError(`Retained media for queued operation ${operationId} is no longer available`);
+      }
+      if (nativeSubmission) {
+        // The server fingerprints this immutable envelope, so an unknown
+        // successful response is retried using exactly the saved evidence.
+        return createNativeReceiptDraft({ uri, originalName, submission: nativeSubmission });
       }
       const prepared = await prepareUpload({ uri, originalName });
       try {
@@ -225,7 +280,20 @@ export function createMobileReplayTransport(
     },
     resolveDuplicateReview: ({ draftId, action, reviewRevision, operationId, eventAt }) =>
       resolveDuplicateReview({ id: draftId, reviewRevision }, action, operationId, eventAt),
-    updateDraftLineAmount: ({ draftId, lineId, paidMinor, textEntryCharacters, reviewRevision, operationId, eventAt }) =>
+    verifyReceiptPrices: async (args) => {
+      await (overrides.verifyReceiptPrices ?? verifyReceiptPrices)(args);
+      try {
+        // A replayed PATCH can return the snapshot from before a later edit.
+        const current = await (overrides.fetchDraft ?? fetchDraft)(args.draftId);
+        if (current.id !== args.draftId || current.reviewRevision <= args.reviewRevision) {
+          throw new Error("Receipt review has not caught up");
+        }
+        return current;
+      } catch (reason) {
+        throw new Error("Prices saved on server. Current review could not be loaded", { cause: reason });
+      }
+    },
+    updateDraftLineAmount: ({ draftId, lineId, paidMinor, textEntryCharacters, reviewedRole, reviewRevision, operationId, eventAt }) =>
       updateDraftLineAmount(
         { id: draftId, reviewRevision },
         lineId,
@@ -233,6 +301,7 @@ export function createMobileReplayTransport(
         operationId,
         eventAt,
         textEntryCharacters,
+        reviewedRole,
       ),
     updateDraftLineQuantity: async (args) => {
       await (overrides.updateDraftLineQuantity ?? updateDraftLineQuantity)(args);
@@ -397,7 +466,7 @@ export interface OutboxReplayDrainResult {
 export interface OutboxReplayCoordination {
   activeReplay: Promise<OutboxReplayDrainResult> | null;
   requestVersion: number;
-  bulkRequested: boolean;
+  bulkRequested: false | "automatic" | "retry";
   targetOperationIds: Set<string>;
   dispatchedByOperation: Map<string, ReplayDispatchResult>;
   targetWaiters: Map<
@@ -491,7 +560,7 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
         while (true) {
           const requestVersion = coordination.requestVersion;
           const pendingRows = await runtime.pendingRows({
-            includeScheduled: coordination.targetOperationIds.size > 0,
+            includeScheduled: coordination.bulkRequested === "retry" || coordination.targetOperationIds.size > 0,
           });
           const rows = coordination.bulkRequested
             ? pendingRows
@@ -500,11 +569,12 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
             ), 0));
           const result = await replayOutboxRowsInOrder(rows, async (row) => {
             const dispatched = await sendQueuedOperation(row);
+            // Retry and review telemetry still replay in order but do not represent household changes.
+            if (row.kind !== "receipt_retry_action" && row.kind !== "receipt_review_control_press") succeeded++;
             coordination.dispatchedByOperation.set(row.operation_id, dispatched);
             coordination.targetOperationIds.delete(row.operation_id);
             resolveTargetWaiters(row.operation_id, dispatched);
           });
-          succeeded += result.succeeded;
           if (result.failed > 0) {
             return { succeeded, failed: result.failed, dispatchedByOperation: coordination.dispatchedByOperation };
           }
@@ -525,9 +595,10 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
     return replay;
   }
 
-  function replayQueuedOperations(): Promise<{ succeeded: number; failed: number }> {
+  function replayQueuedOperations(mode?: "retry"): Promise<{ succeeded: number; failed: number }> {
     coordination.requestVersion += 1;
-    coordination.bulkRequested = true;
+    // A concurrent background refresh must not downgrade an explicit retry.
+    if (coordination.bulkRequested !== "retry") coordination.bulkRequested = mode ?? "automatic";
     return requestedReplay().then(({ succeeded, failed }) => ({ succeeded, failed }));
   }
 

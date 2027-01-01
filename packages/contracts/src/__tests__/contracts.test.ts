@@ -3,6 +3,7 @@ import test from "node:test";
 import * as contracts from "@groceries/contracts";
 import type {
   AddRecipeShoppingRequest,
+  AddStocktakeFoundItemRequest,
   ApplyStocktakeRequest,
   ConfirmDraftRequest,
   ConfirmPurchaseRequest,
@@ -12,6 +13,7 @@ import type {
   CreateShoppingIntentRequest,
   CreateStocktakeRequest,
   DeleteMinimumStockRuleRequest,
+  LinkStocktakeFoundItemRequest,
   MinimumStockRuleRequest,
   PreparedDishCloseRequest,
   PreparedDishEatRequest,
@@ -23,6 +25,8 @@ import type {
   ReceiptReviewControlPressRequest,
   ReceiptRetryActionRequest,
   RefreshMinimumStockRequest,
+  RelocateStocktakeFoundItemRequest,
+  RenameStocktakeFoundItemRequest,
   ResolveDraftLineProductRequest,
   ResolveDuplicateReviewRequest,
   ResolveShoppingIntentRequest,
@@ -32,14 +36,18 @@ import type {
   StockActionRequest,
   UndoMovementRequest,
   UpdateDraftLineRequest,
+  UpdateStocktakeFoundItemRequest,
   UpdateStocktakeItemRequest,
 } from "@groceries/contracts";
 
 test("package root preserves every runtime schema export", () => {
   assert.deepEqual(Object.keys(contracts).sort(), [
     "addRecipeShoppingRequestSchema",
+    "addStocktakeFoundItemRequestSchema",
+    "androidReceiptObservationSubmissionSchema",
     "applyStocktakeRequestSchema",
     "barcodeLookupRequestSchema",
+    "canonicalNormalizedReceiptOcrJson",
     "confirmDraftRequestSchema",
     "confirmPurchaseRequestSchema",
     "conversionProvenanceSchema",
@@ -54,10 +62,20 @@ test("package root preserves every runtime schema export", () => {
     "externalProductImportRequestSchema",
     "externalProductSearchRequestSchema",
     "fixtureReceiptIdSchema",
+    "globalGtin",
+    "isKilogramCalculation",
+    "isPieceContinuation",
+    "linkStocktakeFoundItemRequestSchema",
+    "manualProductFieldCommandSchema",
     "manualProductFieldRequestSchema",
+    "manualReceiptRecoveryCommandSchema",
     "minimumStockRuleRequestSchema",
     "moneySchema",
+    "nativeReceiptCommandSchema",
     "normalizeGtin",
+    "normalizeNativeReceiptOcr",
+    "normalizedReceiptOcrObservationSchema",
+    "normalizedReceiptOcrResultSchema",
     "openLotRequestSchema",
     "parsePreparationCommand",
     "parseShoppingCommand",
@@ -66,15 +84,25 @@ test("package root preserves every runtime schema export", () => {
     "preparedDishEatRequestSchema",
     "preparedDishFreezeRequestSchema",
     "priceBasisSchema",
+    "printedLabelCommandSchema",
     "productConversionEdgeRequestSchema",
+    "productNutritionSchema",
     "productUnitPreferencesRequestSchema",
     "quantitySchema",
+    "readAndroidItemPairs",
+    "readAndroidPaymentEvidence",
+    "readAndroidReceiptTotal",
+    "readAndroidSavings",
+    "readKilogramRows",
     "receiptDraftSchema",
     "receiptIntegrityCheckSchema",
     "receiptLineCandidateSchema",
     "receiptLineQuantityCommandSchema",
     "receiptLineQuantityCorrectionSchema",
     "receiptLineRoleSchema",
+    "receiptOriginalDigest",
+    "receiptPriceCheckCommandSchema",
+    "receiptPriceCheckRequestSchema",
     "receiptPurchaseDateCommandSchema",
     "receiptRecoveryAssignmentRequestSchema",
     "receiptRecoveryCandidateRequestSchema",
@@ -89,9 +117,15 @@ test("package root preserves every runtime schema export", () => {
     "recipeIngredientRequestSchema",
     "recipePreviewRequestSchema",
     "recipeProductSubstitutionRequestSchema",
+    "reconstructAndroidPriceColumn",
     "recordFreshnessAssessmentRequestSchema",
     "recordPrintedExpiryRequestSchema",
     "refreshMinimumStockRequestSchema",
+    "relocateLotRequestSchema",
+    "relocateStocktakeFoundItemRequestSchema",
+    "renameStocktakeFoundItemRequestSchema",
+    "requiresTaggedEuroColumn",
+    "requiresTotalLayout",
     "resolveDraftLineProductRequestSchema",
     "resolveDuplicateReviewRequestSchema",
     "resolveShoppingIntentRequestSchema",
@@ -111,13 +145,28 @@ test("package root preserves every runtime schema export", () => {
     "updateDraftPrintedTotalRequestSchema",
     "updateDraftPurchaseDateRequestSchema",
     "updateShoppingIntentRequestSchema",
+    "updateStocktakeFoundItemRequestSchema",
     "updateStocktakeItemRequestSchema",
     "uploadStocktakeObservationQuerySchema",
     "usdaMapRequestSchema",
     "usdaSearchRequestSchema",
   ]);
-  const { normalizeGtin, parsePreparationCommand, parseShoppingCommand, ...schemas } = contracts;
+  const { receiptOriginalDigest, readAndroidSavings, requiresTaggedEuroColumn, readAndroidItemPairs, readAndroidPaymentEvidence, requiresTotalLayout, readAndroidReceiptTotal, isKilogramCalculation, readKilogramRows, isPieceContinuation, reconstructAndroidPriceColumn, normalizeNativeReceiptOcr, normalizeGtin, globalGtin, parsePreparationCommand, parseShoppingCommand, canonicalNormalizedReceiptOcrJson, ...schemas } = contracts;
+  assert.equal(typeof receiptOriginalDigest, "function");
+  assert.equal(typeof requiresTaggedEuroColumn, "function");
+  assert.equal(typeof readAndroidItemPairs, "function");
+  assert.equal(typeof readAndroidPaymentEvidence, "function");
+  assert.equal(typeof requiresTotalLayout, "function");
+  assert.equal(typeof readAndroidSavings, "function");
+  assert.equal(typeof readAndroidReceiptTotal, "function");
+  assert.equal(typeof isKilogramCalculation, "function");
+  assert.equal(typeof readKilogramRows, "function");
+  assert.equal(typeof isPieceContinuation, "function");
+  assert.equal(typeof reconstructAndroidPriceColumn, "function");
+  assert.equal(typeof normalizeNativeReceiptOcr, "function");
   assert.equal(typeof normalizeGtin, "function");
+  assert.equal(typeof globalGtin, "function");
+  assert.equal(typeof canonicalNormalizedReceiptOcrJson, "function");
   assert.equal(typeof parsePreparationCommand, "function");
   assert.equal(typeof parseShoppingCommand, "function");
   for (const schema of Object.values(schemas)) {
@@ -127,6 +176,7 @@ test("package root preserves every runtime schema export", () => {
 
 type PublicRequestTypes = [
   AddRecipeShoppingRequest,
+  AddStocktakeFoundItemRequest,
   ApplyStocktakeRequest,
   ConfirmDraftRequest,
   ConfirmPurchaseRequest,
@@ -136,6 +186,7 @@ type PublicRequestTypes = [
   CreateShoppingIntentRequest,
   CreateStocktakeRequest,
   DeleteMinimumStockRuleRequest,
+  LinkStocktakeFoundItemRequest,
   MinimumStockRuleRequest,
   PreparedDishCloseRequest,
   PreparedDishEatRequest,
@@ -147,6 +198,8 @@ type PublicRequestTypes = [
   ReceiptReviewControlPressRequest,
   ReceiptRetryActionRequest,
   RefreshMinimumStockRequest,
+  RelocateStocktakeFoundItemRequest,
+  RenameStocktakeFoundItemRequest,
   ResolveDraftLineProductRequest,
   ResolveDuplicateReviewRequest,
   ResolveShoppingIntentRequest,
@@ -156,8 +209,9 @@ type PublicRequestTypes = [
   StockActionRequest,
   UndoMovementRequest,
   UpdateDraftLineRequest,
+  UpdateStocktakeFoundItemRequest,
   UpdateStocktakeItemRequest,
 ];
 
-const publicRequestTypeCount: PublicRequestTypes["length"] = 31;
+const publicRequestTypeCount: PublicRequestTypes["length"] = 36;
 void publicRequestTypeCount;

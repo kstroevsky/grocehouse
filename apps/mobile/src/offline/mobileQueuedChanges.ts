@@ -14,25 +14,25 @@ import { createQueuedChangesWorkflow } from "./queuedChangesWorkflow";
 export interface MobileQueuedChangesData {
   unresolvedRows(): Promise<OutboxRow[]>;
   enqueueOperation(operation: Parameters<typeof enqueueOperation>[2]): Promise<OutboxRow>;
-  discardFailedOperation(operationId: string): Promise<void>;
+  discardFailedOperation(operationId: string, expected: OutboxRow): Promise<void>;
   receiptSourceOwned(uri: string): Promise<boolean>;
 }
 
 export interface MobileQueuedChangesState {
   runBusy(work: () => Promise<void>): Promise<boolean>;
-  replayQueuedOperations(): Promise<{ succeeded: number; failed: number }>;
+  replayQueuedOperations(mode?: "retry"): Promise<{ succeeded: number; failed: number }>;
   refreshLocal(): Promise<void>;
-  refreshRemote(): Promise<void>;
-  refreshHouseholdPantry(): Promise<void>;
+  refreshRemote(mode?: "current"): Promise<void>;
+  refreshHouseholdPantry(mode?: "current"): Promise<void>;
   releaseReceiptSource(uri: string): void;
   releaseRecoveryPhotoSource(uri: string): void;
-  synchronizeHouseholdState(): Promise<{ succeeded: number; failed: number }>;
+  synchronizeHouseholdState(mode?: "current"): Promise<{ succeeded: number; failed: number }>;
   nextOperationId(prefix: string): string;
   setMessage(message: string): void;
 }
 
 function retainedMediaUri(row: OutboxRow): string | null {
-  if (row.kind !== "receipt_draft_create" && row.kind !== "receipt_recovery_photo_upload") return null;
+  if ((row.kind !== "receipt_draft_create" && row.kind !== "receipt_native_create") && row.kind !== "receipt_recovery_photo_upload") return null;
   try {
     const payload = JSON.parse(row.payload_json) as Record<string, unknown>;
     return typeof payload.uri === "string" ? payload.uri : null;
@@ -55,7 +55,7 @@ export function createMobileQueuedChangesActionsFromBindings(
     cleanupDiscardedOperation: async (row) => {
       const uri = retainedMediaUri(row);
       if (!uri) return;
-      if (row.kind === "receipt_draft_create") {
+      if (row.kind === "receipt_draft_create" || row.kind === "receipt_native_create") {
         if (!(await data.receiptSourceOwned(uri))) state.releaseReceiptSource(uri);
       } else {
         state.releaseRecoveryPhotoSource(uri);
@@ -92,7 +92,7 @@ export function createMobileQueuedChangesActions(
   return createMobileQueuedChangesActionsFromBindings({
     unresolvedRows: () => unresolvedOutbox(database, access),
     enqueueOperation: (operation) => enqueueOperation(database, access, operation),
-    discardFailedOperation: (operationId) => discardFailedOperation(database, access, operationId),
+    discardFailedOperation: (operationId, expected) => discardFailedOperation(database, access, operationId, expected),
     receiptSourceOwned: (uri) => receiptSourceOwned(database, access, uri),
   }, state);
 }

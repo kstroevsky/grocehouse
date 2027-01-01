@@ -13,8 +13,24 @@ import {
 import { extractReceiptFromImage, receiptOcrIdentity } from "./ocr/receiptOcr.js";
 import type { P1RouteDependencies, P1RouteDependencyOverrides } from "./p1.js";
 import { createLocalReceiptMediaStore } from "./receipts/receiptMediaStore.js";
+import {
+  createRemoteReceiptExtractionStrategy,
+  DEFAULT_REMOTE_RECEIPT_EXTRACTION_TIMEOUT_MS,
+  resolveRemoteReceiptExtractionOptions,
+  type RemoteReceiptExtractionFetcher,
+} from "./receipts/remoteReceiptExtractor.js";
 
 function createNodeStocktakePhotoAnalysisFetcher(timeoutMs = 120_000): VllmStocktakePhotoAnalysisFetcher {
+  const dispatcher = new Agent({ headersTimeout: timeoutMs, bodyTimeout: timeoutMs });
+  return (input, init) => globalThis.fetch(input, {
+    ...init,
+    dispatcher,
+  } as RequestInit);
+}
+
+function createNodeRemoteReceiptExtractionFetcher(
+  timeoutMs = DEFAULT_REMOTE_RECEIPT_EXTRACTION_TIMEOUT_MS,
+): RemoteReceiptExtractionFetcher {
   const dispatcher = new Agent({ headersTimeout: timeoutMs, bodyTimeout: timeoutMs });
   return (input, init) => globalThis.fetch(input, {
     ...init,
@@ -25,7 +41,25 @@ function createNodeStocktakePhotoAnalysisFetcher(timeoutMs = 120_000): VllmStock
 export function createNodeP1RouteDependencies(
   overrides: P1RouteDependencyOverrides = {},
   env: Readonly<Record<string, string | undefined>> = process.env,
+  platform: NodeJS.Platform = process.platform,
 ): P1RouteDependencies {
+  const hasReceiptExtractorOverride = overrides.receiptExtractor !== undefined
+    || overrides.receiptExtractorIdentity !== undefined;
+  const remoteReceiptExtractionOptions = hasReceiptExtractorOverride
+    ? undefined
+    : resolveRemoteReceiptExtractionOptions(env);
+  const remoteReceiptExtraction = remoteReceiptExtractionOptions
+    ? createRemoteReceiptExtractionStrategy({
+        ...remoteReceiptExtractionOptions,
+        fetcher: createNodeRemoteReceiptExtractionFetcher(
+          remoteReceiptExtractionOptions.timeoutMs ?? DEFAULT_REMOTE_RECEIPT_EXTRACTION_TIMEOUT_MS,
+        ),
+      })
+    : undefined;
+  const localReceiptExtraction = platform === "darwin"
+    ? { extractor: extractReceiptFromImage, identity: receiptOcrIdentity }
+    : undefined;
+  const defaultReceiptExtraction = localReceiptExtraction ?? remoteReceiptExtraction;
   const stocktakePhotoAnalysisConfig = overrides.stocktakePhotoAnalyzer
     ? undefined
     : resolveStocktakePhotoAnalysisConfig(env);
@@ -34,8 +68,10 @@ export function createNodeP1RouteDependencies(
     : stocktakePhotoAnalysisConfig;
   return {
     ...overrides,
-    receiptExtractor: overrides.receiptExtractor ?? extractReceiptFromImage,
-    receiptExtractorIdentity: overrides.receiptExtractorIdentity ?? receiptOcrIdentity,
+    receiptExtractor: overrides.receiptExtractor ?? defaultReceiptExtraction?.extractor,
+    receiptExtractorIdentity: overrides.receiptExtractorIdentity ?? defaultReceiptExtraction?.identity,
+    receiptFallbackExtractors: overrides.receiptFallbackExtractors
+      ?? (localReceiptExtraction && remoteReceiptExtraction ? [remoteReceiptExtraction] : undefined),
     receiptMediaStore: overrides.receiptMediaStore ?? createLocalReceiptMediaStore(),
     householdTransferStore: overrides.householdTransferStore ?? createLocalHouseholdTransferStore(),
     stocktakePhotoAnalyzer: overrides.stocktakePhotoAnalyzer

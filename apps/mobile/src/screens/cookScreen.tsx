@@ -1,5 +1,11 @@
+import { PrintedLabel, labelNames, type SavePrintedLabel } from "./printedLabel";
+import { dateReview } from "@groceries/domain";
+import { useKitchenDay } from "../inventory/useKitchenDay";
+import { eligiblePriorUseMovements, reviewStock } from "./cookAdvice";
+export { deriveCookInputs, eligiblePriorUseMovements } from "./cookAdvice";
 import { useEffect, useRef, useState } from "react";
-import { ScrollView, Text, TextInput, View } from "react-native";
+import { LotReviewControls, type LotReviewActions } from "./lotReviewControls";
+import { Modal, ScrollView, Text, TextInput, View } from "react-native";
 import { StatusBar } from "expo-status-bar";
 import type {
   RecipeBatchIngredientOverride,
@@ -87,6 +93,13 @@ interface CookScreenProps {
   onLoadOlderRecordedUse?(): void;
   recipes: RecipeSummary[];
   recipeSuggestions?: RecipePreview[];
+  pantryPending?: boolean;
+  lotReview?: LotReviewActions & { onSavePrintedExpiry?: SavePrintedLabel };
+  focusLotId?: string;
+  focusProductId?: string;
+  checkingRecipes?: boolean;
+  failedRecipeIds?: string[];
+  onClearFocus?(): void;
   preparedDishes: PreparedDishSummary[];
   completedDishesHasMore?: boolean;
   completedDishesLoading?: boolean;
@@ -130,7 +143,7 @@ interface CookScreenProps {
   onFreezePreparedDish(dish: PreparedDishSummary): void;
   onRelocatePreparedDishLot?(lot: PantryItem, location: string | null): void;
   onViewPreparedDishHistory?(dish: PreparedDishSummary): void;
-  onRefreshCook?(): void;
+  onRefreshCook?(overrides?: RecipeBatchIngredientOverride[]): void;
   onBack(): void;
 }
 
@@ -148,6 +161,10 @@ function PreparedDishHistoryView({
   onView?: (dish: PreparedDishSummary) => void;
 }) {
   const selectedHistory = history?.preparationId === dish.preparationId ? history : null;
+  function historyName(id: string) {
+    const former = selectedHistory?.detail?.formerMembers?.find(member => member.memberId === id);
+    return former ? `${former.displayName} (former member)` : memberName(id);
+  }
 
   return (
     <View>
@@ -169,15 +186,15 @@ function PreparedDishHistoryView({
           ) : null}
           {selectedHistory.detail.meals.map((meal) => (
             <Text key={meal.mealId} style={styles.note}>
-              {quantity(meal.quantity, meal.unit)} · {memberName(meal.memberId)} · {new Date(meal.eatenAt).toLocaleString()}
+              {quantity(meal.quantity, meal.unit)} · {historyName(meal.memberId)} · {new Date(meal.eatenAt).toLocaleString()}
               {meal.recordedByMemberId !== meal.memberId
-                ? ` · recorded by ${memberName(meal.recordedByMemberId)}` : ""}
+                ? ` · recorded by ${historyName(meal.recordedByMemberId)}` : ""}
               {meal.reversed ? " · reversed" : ""}
             </Text>
           ))}
           {selectedHistory.detail.closures.map((closure) => (
             <Text key={closure.closureId} style={styles.note}>
-              Discarded {quantity(closure.discardedQuantity, closure.unit)} · {new Date(closure.closedAt).toLocaleString()} · {memberName(closure.closedByMemberId)}
+              Discarded {quantity(closure.discardedQuantity, closure.unit)} · {new Date(closure.closedAt).toLocaleString()} · {historyName(closure.closedByMemberId)}
               {closure.reversed ? " · reversed" : ""}
             </Text>
           ))}
@@ -189,7 +206,7 @@ function PreparedDishHistoryView({
 
 const EPSILON = 1e-9;
 
-function recipeSuggestionMetrics(preview: RecipePreview): [number, number, number] {
+function recipeSuggestionMetrics(preview: RecipePreview, advice?: ReturnType<typeof reviewStock>): [number, number, number] {
   let unresolved = preview.availability.issues.length > 0;
   let missingIngredientCount = 0;
   let missingFraction = 0;
@@ -206,14 +223,15 @@ function recipeSuggestionMetrics(preview: RecipePreview): [number, number, numbe
       : 1;
   }
 
-  const group = unresolved ? 2 : missingIngredientCount > 0 ? 1 : 0;
+  const group = unresolved || advice?.check ? 2 : missingIngredientCount > 0 ? 3
+    : advice?.prioritized.length ? 0 : 1;
   return [group, missingIngredientCount, missingFraction];
 }
 
-export function rankRecipeSuggestions(previews: readonly RecipePreview[]): RecipePreview[] {
+export function rankRecipeSuggestions(previews: readonly RecipePreview[], reviews?: Map<RecipePreview, ReturnType<typeof reviewStock>>): RecipePreview[] {
   return [...previews].sort((left, right) => {
-    const leftMetrics = recipeSuggestionMetrics(left);
-    const rightMetrics = recipeSuggestionMetrics(right);
+    const leftMetrics = recipeSuggestionMetrics(left, reviews?.get(left));
+    const rightMetrics = recipeSuggestionMetrics(right, reviews?.get(right));
     return leftMetrics[0] - rightMetrics[0]
       || leftMetrics[1] - rightMetrics[1]
       || leftMetrics[2] - rightMetrics[2]
@@ -242,96 +260,16 @@ function normalizedEventAt(value: string): string | null | undefined {
   return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
 }
 
-function reversedMovementIds(movements: readonly MovementItem[]): Set<string> {
-  return new Set(
-    movements
-      .map((movement) => movement.reversesMovementId)
-      .filter((movementId): movementId is string => Boolean(movementId)),
-  );
-}
-
-export function eligiblePriorUseMovements(
-  demand: RecipePreview["availability"]["demands"][number],
-  movements: readonly MovementItem[],
-  preparationTime = Date.now(),
-): MovementItem[] {
-  const reversed = reversedMovementIds(movements);
-  return movements.filter((movement) =>
-    movement.kind === "consume" &&
-    movement.reason !== "prepared_dish_meal" &&
-    !movement.isReversed &&
-    !movement.linkedPreparationId &&
-    movement.productId === demand.productId &&
-    movement.unit === demand.required.unit &&
-    movement.quantity > EPSILON &&
-    movement.quantity - demand.required.value <= EPSILON &&
-    Number.isFinite(Date.parse(movement.occurredAt)) &&
-    Date.parse(movement.occurredAt) <= preparationTime &&
-    !reversed.has(movement.id)
-  );
-}
-
-export function deriveCookInputs(
-  preview: RecipePreview,
-  pantry: PantryItem[],
-  movements: readonly MovementItem[] = [],
-  linkedMovementByPath: Readonly<Record<string, string>> = {},
-  preparationTime = Date.now(),
-): RecipeCookInput[] | null {
-  if (preview.availability.issues.length > 0) return null;
-  const pantryByLot = new Map(pantry.map((item) => [item.lotId, item]));
-  const movementById = new Map(movements.map((movement) => [movement.id, movement]));
-  const linkedMovementIds = new Set<string>();
-  const deductionsByLot = new Map<string, number>();
-  const inputs: RecipeCookInput[] = [];
-
-  for (const demand of preview.availability.demands) {
-    let needed = demand.required.value;
-    const linkedMovementId = linkedMovementByPath[ingredientPathKey(demand.ingredientPath)];
-    if (linkedMovementId) {
-      const movement = movementById.get(linkedMovementId);
-      if (
-        !movement ||
-        !eligiblePriorUseMovements(demand, movements, preparationTime).some((candidate) => candidate.id === movement.id) ||
-        linkedMovementIds.has(movement.id)
-      ) return null;
-      linkedMovementIds.add(movement.id);
-      inputs.push({
-        ingredientPath: [...demand.ingredientPath],
-        linkedMovementId: movement.id,
-      });
-      needed -= movement.quantity;
-    }
-
-    for (const candidate of demand.candidateLots) {
-      if (needed <= EPSILON) break;
-      const pantryItem = pantryByLot.get(candidate.lotId);
-      const converted = candidate.conversion.output;
-      if (!pantryItem || !converted || converted.value <= EPSILON || candidate.remaining.value <= EPSILON) continue;
-      if (pantryItem.unit !== candidate.remaining.unit || converted.unit !== demand.required.unit) return null;
-
-      const allocatedOutput = Math.min(needed, converted.value);
-      const inputQuantity = allocatedOutput * candidate.remaining.value / converted.value;
-      const lotDeduction = (deductionsByLot.get(candidate.lotId) ?? 0) + inputQuantity;
-      if (lotDeduction - pantryItem.remaining > EPSILON) return null;
-      deductionsByLot.set(candidate.lotId, lotDeduction);
-      inputs.push({
-        ingredientPath: [...demand.ingredientPath],
-        lotId: candidate.lotId,
-        expectedRemaining: pantryItem.remaining,
-        quantity: inputQuantity,
-        unit: pantryItem.unit,
-      });
-      needed -= allocatedOutput;
-    }
-
-    if (needed > EPSILON) return null;
-  }
-
-  return inputs.length > 0 ? inputs : null;
-}
-
 export function CookScreen(props: CookScreenProps) {
+  // Keep the reviewed balance for the correction precondition, even if a sync arrives while editing.
+  const [lotCheck, setLotCheck] = useState<{
+    item: PantryItem;
+    note: string;
+    amount?: string;
+    attempted?: boolean;
+  } | null>(null);
+  const cookScroll = useRef<ScrollView>(null);
+  const reviewTop = useRef(0);
   const currentMemberId = props.currentMemberId ?? "";
   const householdMembers = props.householdMembers ?? [];
   const pantryProducts = [...new Map(props.pantry.map((item) => [item.productId, item])).values()];
@@ -613,7 +551,20 @@ export function CookScreen(props: CookScreenProps) {
   const pantryNameByProduct = new Map(pantryProducts.map((item) => [item.productId, item.displayName]));
   const pantryByLot = new Map(props.pantry.map((item) => [item.lotId, item]));
   const movementById = new Map(props.movements.map((movement) => [movement.id, movement]));
-  const recipeSuggestions = rankRecipeSuggestions(props.recipeSuggestions ?? []);
+  const today = useKitchenDay();
+  const suggestions = props.recipeSuggestions ?? [];
+  const now = Date.now();
+  const reviews = new Map(suggestions.map(item =>
+    [item, reviewStock(item, props.pantry, [], {}, now, props.pantryPending)] as const));
+  const focus = props.focusLotId ? pantryByLot.get(props.focusLotId)
+    : props.pantry.find(item => item.productId === props.focusProductId);
+  const focused = focus ? suggestions.filter(item => reviews.get(item)?.inputs?.some(input =>
+    "lotId" in input && (props.focusLotId ? input.lotId === props.focusLotId
+      : pantryByLot.get(input.lotId)?.productId === props.focusProductId))) : [];
+  const alternativeOnly = props.focusLotId && !focused.length && suggestions.some(item =>
+    item.availability.demands.some(demand => demand.candidateLots.some(candidate =>
+      candidate.lotId === props.focusLotId && !candidate.checkDate && candidate.conversion.output)));
+  const recipeSuggestions = rankRecipeSuggestions(focused.length ? focused : suggestions, reviews);
   const recipeSearchQuery = savedRecipeSearch.trim().toLocaleLowerCase();
   const availableSavedRecipes = props.recipes.filter((recipe) => recipe.id !== editingRecipe?.id);
   const matchingRecipes = props.recipes.filter((recipe) =>
@@ -717,17 +668,35 @@ export function CookScreen(props: CookScreenProps) {
     })
     ? reviewedIngredientAmounts.appliedOverrides
     : undefined;
-  const cookInputs = props.preview
-    ? deriveCookInputs(props.preview, props.pantry, props.movements, linkedMovementByPath)
+  function showRecipe(recipe: RecipeSummary) {
+    setReviewedIngredientAmounts({ preview: null, byPath: {}, selectionByPath: {} });
+    props.onReviewedIngredientAmountsChange?.();
+    props.onPreviewRecipe(recipe);
+    // Keep the selected review above incoming cards. Only a deliberate selection moves the scroll.
+    cookScroll.current?.scrollTo({ y: Math.max(0, reviewTop.current - 48), animated: true });
+  }
+
+  const finishLotCheck = () => {
+    if (props.busy) return;
+    setLotCheck(null);
+    if (lotCheck?.attempted) {
+      setLinkedMovementSelection({ preview: null, byPath: {} });
+      props.onRefreshCook?.(reviewedOverrides);
+    }
+  };
+  const review = props.preview
+    ? reviewStock(props.preview, props.pantry, props.movements, linkedMovementByPath, Date.now(), props.pantryPending)
     : null;
-  const hasShoppingRequirements = props.preview?.availability.demands.some(
+  const cookInputs = review?.inputs;
+  const hasShoppingRequirements = Object.keys(linkedMovementByPath).length === 0 && !review?.refreshRequired && props.preview?.availability.demands.some(
     (demand) => demand.missing === null || demand.missing.value > EPSILON,
-  ) ?? false;
+  );
   const pantryLotsById = new Map(props.pantry.map((lot) => [lot.lotId, lot]));
   const activePreparedDishes = props.preparedDishes.filter((dish) => dish.active).map((dish) => {
     const outputLot = pantryLotsById.get(dish.outputLotId);
     return outputLot ? { ...dish, location: outputLot.location ?? undefined } : dish;
   });
+  if (focus) activePreparedDishes.sort((a, b) => Number(b.outputLotId === focus.lotId) - Number(a.outputLotId === focus.lotId));
   const activeDishLocations = [...new Set(activePreparedDishes.map((dish) => dish.location ?? null))]
     .sort((left, right) => (left ?? "\uffff").localeCompare(right ?? "\uffff"));
   const activeDishQuery = activeDishSearch.trim().toLocaleLowerCase();
@@ -763,13 +732,52 @@ export function CookScreen(props: CookScreenProps) {
   return (
     <View style={styles.screen}>
       <StatusBar style="dark" />
-      <ScrollView contentContainerStyle={styles.content}>
+      <ScrollView ref={cookScroll} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+        {lotCheck && props.lotReview && (
+          <Modal visible onRequestClose={finishLotCheck}>
+            <ScrollView style={styles.screen} contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
+              <Text accessibilityRole="header" style={styles.title}>Check in Kitchen</Text>
+              <Text style={styles.itemName}>{lotCheck.item.displayName} · {lotCheck.item.location ?? "No location"}</Text>
+              <Text style={styles.note}>Recorded {quantity(lotCheck.item.remaining, lotCheck.item.unit)}</Text>
+              {!lotCheck.attempted && lotCheck.item.printedExpiry && props.lotReview.onSavePrintedExpiry && (
+                <PrintedLabel item={lotCheck.item} today={today} busy={props.busy}
+                  onSave={(item, date, type) => {
+                    setLotCheck({ ...lotCheck, attempted: true });
+                    props.lotReview!.onSavePrintedExpiry!(item, date, type);
+                  }} />
+              )}
+              {!lotCheck.attempted ? (
+                <LotReviewControls
+                  pastUseBy={dateReview(lotCheck.item, today) === "past_use_by"}
+                  item={lotCheck.item} busy={props.busy}
+                  amount={lotCheck.amount} note={lotCheck.note}
+                  onAmountChange={amount => setLotCheck({ ...lotCheck, amount })}
+                  onNoteChange={note => setLotCheck({ ...lotCheck, note })}
+                  onApplyCorrection={(item, amount) => {
+                    setLotCheck({ ...lotCheck, attempted: true });
+                    props.lotReview!.onApplyCorrection(item, amount);
+                  }}
+                  onAssessFreshness={(item, assessment, note) => {
+                    setLotCheck({ ...lotCheck, attempted: true });
+                    props.lotReview!.onAssessFreshness(item, assessment, note);
+                  }}
+                />
+              ) : (
+                <Text style={styles.note}>
+                  {props.busy ? "Saving Kitchen change…" : props.error ?? props.message ?? "Refresh the recipe to check current stock."}
+                </Text>
+              )}
+              <Button label={lotCheck.attempted ? "Return and refresh recipe" : "Cancel and return to recipe"}
+                disabled={props.busy} onPress={finishLotCheck} />
+            </ScrollView>
+          </Modal>
+        )}
         <Text accessibilityRole="header" style={styles.title}>Cook</Text>
         <Text style={styles.subtitle}>Save a recipe and preview it against current pantry stock.</Text>
         {props.onRefreshCook ? (
           <Button label="Refresh dishes" secondary disabled={props.busy} onPress={() => {
             setCompletedDishesVisible(5);
-            props.onRefreshCook?.();
+            props.onRefreshCook?.(reviewedOverrides);
           }} />
         ) : null}
 
@@ -889,6 +897,12 @@ export function CookScreen(props: CookScreenProps) {
               </Text>
               <Text style={styles.note}>Recipe · {dish.recipeName}</Text>
               <Text style={styles.note}>Stored · {dish.location ?? "unspecified"}</Text>
+              {outputLot?.freshnessAssessment && <Text style={styles.note}>
+                Recorded check · {outputLot.freshnessAssessment.assessment.replace("_", " ")}
+              </Text>}
+              {outputLot?.effectiveExpiry && <Text style={styles.note}>Check date · {outputLot.effectiveExpiry.date}</Text>}
+              {outputLot && dateReview(outputLot, today) === "past_use_by" &&
+                <Text style={styles.warningText}>Use-by date passed. Do not eat. Record only what was already eaten.</Text>}
               {outputLot && props.onRelocatePreparedDishLot ? (
                 <View style={styles.correctionRow}>
                   <TextInput
@@ -1182,8 +1196,19 @@ export function CookScreen(props: CookScreenProps) {
           />
         ) : null}
 
-        <Text style={styles.sectionTitle}>What can I cook?</Text>
-        {props.recipes.length === 0 ? <Text style={styles.empty}>No saved recipes yet.</Text> : null}
+        <Text style={styles.sectionTitle} onLayout={event => { reviewTop.current = event.nativeEvent.layout.y; }}>
+          What can I cook?
+        </Text>
+        {focus && (
+          <View>
+            <Text style={styles.note}>{props.busy || props.checkingRecipes ? `Looking for recipes with ${focus.displayName}`
+              : focused.length ? `Uses ${focus.displayName}${props.focusLotId ? " from this lot" : ""}`
+              : `No proposed draw for ${focus.displayName}. ${alternativeOnly ? "This lot is an alternative only. " : ""}Showing all recipes. You can create one below.`}</Text>
+            <SmallButton label="Show all recipes" text="Clear selection" onPress={() => props.onClearFocus?.()} />
+          </View>
+        )}
+        {props.checkingRecipes ? <Text style={styles.note}>Checking saved recipes…</Text>
+          : props.recipes.length === 0 ? <Text style={styles.empty}>No saved recipes yet.</Text> : null}
         {props.recipes.length > 0 ? (
           <TextInput
             accessibilityLabel="Search saved recipes"
@@ -1199,148 +1224,6 @@ export function CookScreen(props: CookScreenProps) {
         {recipeSearchQuery && matchingRecipes.length === 0 && matchingRecipeSuggestions.length === 0 ? (
           <Text style={styles.empty}>No saved recipes match this search.</Text>
         ) : null}
-        {props.onLoadRecipeForEdit ? matchingRecipes.map((recipe) => (
-          <View key={`edit-${recipe.id}`}>
-            <SmallButton
-              label={`Edit recipe ${recipe.name}`}
-              text={`Edit ${recipe.name} · version ${recipe.version}`}
-              disabled={formBusy}
-              onPress={() => { void beginRecipeEdit(recipe); }}
-            />
-            <SmallButton
-              label={`Copy recipe ${recipe.name}`}
-              text={`Make a copy of ${recipe.name}`}
-              disabled={formBusy}
-              onPress={() => { void beginRecipeEdit(recipe, true); }}
-            />
-            {recipe.version > 1 ? (
-              <>
-                <SmallButton
-                  label={`Browse versions of ${recipe.name}`}
-                  text={recipeHistorySelection?.recipeId === recipe.id ? "Hide earlier versions" : "Restore an earlier version"}
-                  disabled={formBusy}
-                  onPress={() => recipeHistorySelection?.recipeId === recipe.id
-                    ? closeRecipeHistory()
-                    : void showRecipeHistory(recipe)}
-                />
-                {recipeHistorySelection?.recipeId === recipe.id ? (
-                  <View style={styles.card}>
-                    <Text style={styles.note}>
-                      Latest version {recipe.version}. Choose an earlier version from 1 to {recipe.version - 1}.
-                      Saving it creates version {recipe.version + 1}.
-                    </Text>
-                    {recipeHistorySelection.loading ? (
-                      <Text style={styles.note}>Loading earlier recipe versions…</Text>
-                    ) : null}
-                    {recipeHistorySelection.error ? (
-                      <>
-                        <Text style={styles.warningText}>Could not load earlier versions. {recipeHistorySelection.error}</Text>
-                        <SmallButton
-                          label={`Retry earlier versions of ${recipe.name}`}
-                          text="Retry version list"
-                          disabled={formBusy}
-                          onPress={() => { void showRecipeHistory(recipe, recipeHistorySelection.versionInput); }}
-                        />
-                      </>
-                    ) : null}
-                    {recipeHistorySelection.versions ? (
-                      recipeHistorySelection.versions.length > 0 ? (
-                        <View style={styles.identityList}>
-                          {recipeHistorySelection.versions.map((version) => (
-                            <SmallButton
-                              key={version.version}
-                              label={`Restore version ${version.version} of ${recipe.name}`}
-                              text={`Version ${version.version} · ${version.name} · ${version.servings} servings${String(version.version) === recipeHistorySelection.versionInput ? " ✓" : ""}`}
-                              disabled={formBusy}
-                              onPress={() => setRecipeHistorySelection((current) => current?.recipeId === recipe.id
-                                ? { ...current, versionInput: String(version.version) } : current)}
-                            />
-                          ))}
-                        </View>
-                      ) : <Text style={styles.warningText}>No earlier saved versions are available.</Text>
-                    ) : null}
-                    <TextInput
-                      accessibilityLabel={`Earlier version of ${recipe.name}`}
-                      style={styles.correctionInput}
-                      value={recipeHistorySelection.versionInput}
-                      keyboardType="number-pad"
-                      editable={!formBusy}
-                      onChangeText={(versionInput) => setRecipeHistorySelection((current) => current?.recipeId === recipe.id
-                        ? { ...current, versionInput } : current)}
-                    />
-                    {recipeHistorySelection.versions && recipeHistorySelection.versionInput.trim()
-                      && !recipeHistorySelection.versions.some((version) => String(version.version) === recipeHistorySelection.versionInput.trim()) ? (
-                        <Text style={styles.warningText}>That earlier version is absent from the saved version list.</Text>
-                      ) : null}
-                    <SmallButton
-                      label={`Load earlier version of ${recipe.name}`}
-                      text="Load earlier version to edit"
-                      disabled={formBusy || recipeHistorySelection.loading
-                        || !/^[1-9]\d*$/.test(recipeHistorySelection.versionInput.trim())
-                        || !Number.isSafeInteger(Number(recipeHistorySelection.versionInput.trim()))
-                        || Number(recipeHistorySelection.versionInput.trim()) >= recipe.version
-                        || (recipeHistorySelection.versions !== null && !recipeHistorySelection.versions.some(
-                          (version) => String(version.version) === recipeHistorySelection.versionInput.trim()))}
-                      onPress={() => {
-                        const historicalVersion = Number(recipeHistorySelection.versionInput.trim());
-                        void beginRecipeEdit(recipe, false, historicalVersion);
-                      }}
-                    />
-                  </View>
-                ) : null}
-              </>
-            ) : null}
-          </View>
-        )) : null}
-        {matchingRecipes.length > 0 && matchingRecipeSuggestions.length === 0 ? matchingRecipes.map((recipe) => (
-          <Button
-            key={`${recipe.id}@${recipe.version}`}
-            label={`${props.selectedRecipeId === recipe.id ? "Previewing" : "Preview"} ${recipe.name}`}
-            secondary
-            disabled={props.busy}
-            onPress={() => {
-              setReviewedIngredientAmounts({ preview: null, byPath: {}, selectionByPath: {} });
-              props.onReviewedIngredientAmountsChange?.();
-              props.onPreviewRecipe(recipe);
-            }}
-          />
-        )) : null}
-        {matchingRecipeSuggestions.map((suggestion) => {
-          const unresolved = suggestion.availability.issues.length > 0
-            || suggestion.availability.demands.some((demand) => demand.missing === null);
-          const missing = suggestion.availability.demands.filter(
-            (demand) => demand.missing !== null && demand.missing.value > EPSILON,
-          );
-          const availability = unresolved
-            ? "Needs recipe or stock conversion evidence"
-            : missing.length === 0
-              ? "Enough stock"
-              : missing.map((demand) => {
-                const displayName = pantryNameByProduct.get(demand.productId) ?? demand.productId;
-                return `Missing ${quantity(demand.missing!.value, demand.missing!.unit)} ${displayName}`;
-              }).join(" · ");
-          const recipe = {
-            ...suggestion.recipe,
-            servings: suggestion.servings,
-          };
-          return (
-            <View style={styles.card} key={`${recipe.id}@${recipe.version}`}>
-              <Text style={styles.strong}>{recipe.name}</Text>
-              <Text style={unresolved ? styles.warningText : styles.note}>{availability}</Text>
-              <Button
-                label={`${props.selectedRecipeId === recipe.id ? "Previewing" : "Preview"} ${recipe.name}`}
-                secondary
-                disabled={props.busy}
-                onPress={() => {
-                  setReviewedIngredientAmounts({ preview: null, byPath: {}, selectionByPath: {} });
-                  props.onReviewedIngredientAmountsChange?.();
-                  props.onPreviewRecipe(recipe);
-                }}
-              />
-            </View>
-          );
-        })}
-
         {props.preview ? (
           <View style={styles.noticeCard}>
             <Text style={styles.strong}>{props.preview.recipe.name}</Text>
@@ -1367,7 +1250,7 @@ export function CookScreen(props: CookScreenProps) {
                 Unresolved recipe evidence · {issue.kind.replace(/_/g, " ")} · {issue.ingredientPath.join(" / ") || "recipe root"}
               </Text>
             ))}
-            {props.preview.availability.demands.map((demand) => {
+            {props.preview.availability.demands.map((demand, index) => {
               const displayName = pantryNameByProduct.get(demand.productId) ?? demand.productId;
               const pathKey = ingredientPathKey(demand.ingredientPath);
               const recipeIngredient = productIngredientByPath.get(pathKey);
@@ -1375,16 +1258,14 @@ export function CookScreen(props: CookScreenProps) {
               const reviewedAmount = reviewedDemandAmounts.find((entry) => entry.pathKey === pathKey)!;
               const selectedLinkedMovementId = linkedMovementByPath[pathKey];
               const priorUseMovements = eligiblePriorUseMovements(demand, props.movements);
-              const missing = demand.missing === null
-                ? "Missing amount unresolved"
-                : demand.missing.value > 0
-                  ? `Missing ${quantity(demand.missing.value, demand.missing.unit)}`
-                  : "Enough stock";
+              const missing = review!.details[index];
               return (
                 <View style={styles.card} key={demand.ingredientPath.join("/")}>
                   <Text style={styles.strong}>{displayName}</Text>
                   <Text style={styles.note}>
-                    Required {quantity(demand.required.value, demand.required.unit)} · available {quantity(demand.available.value, demand.available.unit)}
+                    Required {quantity(demand.required.value, demand.required.unit)}
+                    {!review?.refreshRequired && !Object.keys(linkedMovementByPath).length
+                      ? ` · available ${quantity(demand.available.value, demand.available.unit)}` : ""}
                   </Text>
                   <View style={styles.correctionRow}>
                     <Text style={styles.label}>Actual amount used</Text>
@@ -1411,18 +1292,24 @@ export function CookScreen(props: CookScreenProps) {
                     />
                     <Text style={styles.label}>{demand.required.unit}</Text>
                   </View>
-                  <Text style={demand.missing === null ? styles.warningText : styles.note}>{missing}</Text>
-                  {demand.candidateLots.map((candidate) => {
-                    const converted = candidate.conversion.output;
-                    return candidate.conversion.status === "estimated" && converted ? (
-                      <Text style={styles.warningText} key={`conversion-estimate:${candidate.lotId}`}>
-                        Estimated stock conversion · {quantity(candidate.conversion.input.value, candidate.conversion.input.unit)} ≈ {quantity(converted.value, converted.unit)}
-                      </Text>
-                    ) : null;
+                  <Text style={missing !== "Enough stock" ? styles.warningText : styles.note}>{missing}</Text>
+                  {review?.checkedLots[index]?.map((note, i) => <Text style={styles.note} key={i}>{note}</Text>)}
+                  {props.lotReview && props.onRefreshCook && demand.candidateLots.map(({ lotId }) => {
+                    const item = pantryByLot.get(lotId);
+                    if (!item || item.productId !== demand.productId) return null;
+                    const detail = [item.location ?? "No location", quantity(item.remaining, item.unit),
+                      item.openedAt && "opened", item.effectiveExpiry?.date].filter(Boolean).join(" · ");
+                    return <SmallButton key={lotId}
+                      label={`Check ${item.displayName} in Kitchen · ${detail}`}
+                      text={`Check in Kitchen · ${detail}`}
+                      disabled={props.busy || props.pantryPending || reviewedPreviewDirty || reviewedServingsDirty}
+                      onPress={() => setLotCheck({ item, note: "" })}
+                    />;
                   })}
-                  {demand.status === "estimated" && !demand.candidateLots.some(
-                    (candidate) => candidate.conversion.status === "estimated" && candidate.conversion.output,
-                  ) ? (
+                  {review?.estimates[index]?.map((conversion, i) => (
+                    <Text style={styles.warningText} key={i}>Estimated stock conversion · {conversion}</Text>
+                  ))}
+                  {demand.ingredientStatus === "estimated" ? (
                     <Text style={styles.warningText}>Estimated quantity conversion is used for this ingredient.</Text>
                   ) : null}
                   {demand.conversionGapLotIds.length > 0 ? (
@@ -1457,29 +1344,36 @@ export function CookScreen(props: CookScreenProps) {
                             && selectedIngredientChoice.substitutionId === substitution.id;
                           const substituteName = pantryNameByProduct.get(substitution.productId) ?? substitution.productId;
                           return (
-                            <SmallButton
-                              key={substitution.id}
-                              label={`Substitute · ${substituteName} · ${substitution.status}${selected ? " ✓" : ""}`}
-                              text={`Substitute · ${substituteName} · ${substitution.status}${selected ? " ✓" : ""}`}
-                              disabled={props.busy}
-                              onPress={() => {
-                                const nextSelections = {
-                                  ...reviewedSelectionByPath,
-                                  [pathKey]: { kind: "substitution" as const, substitutionId: substitution.id },
-                                };
-                                setReviewedIngredientAmounts((current) => ({
-                                  preview: props.preview,
-                                  byPath: Object.fromEntries(reviewedDemandAmounts.map((entry) => [
-                                    entry.pathKey,
-                                    entry.pathKey === pathKey ? String(entry.demand.required.value) : entry.input,
-                                  ])),
-                                  selectionByPath: nextSelections,
-                                  appliedOverrides: current.appliedOverrides,
-                                }));
-                                setLinkedMovementSelection({ preview: props.preview, byPath: {} });
-                                props.onReviewedIngredientAmountsChange?.();
-                              }}
-                            />
+                            <View key={substitution.id}>
+                              <Text style={styles.note}>
+                                Saved amount · {quantity(substitution.quantity.value, substitution.quantity.unit)}
+                                {" · "}{substitution.provenance.kind.replace(/_/g, " ")}
+                                {substitution.provenance.reference ? ` · ${substitution.provenance.reference}` : ""}
+                                {substitution.provenance.note ? ` · ${substitution.provenance.note}` : ""}
+                              </Text>
+                              <SmallButton
+                                label={`Substitute · ${substituteName} · ${substitution.status}${selected ? " ✓" : ""}`}
+                                text={`Substitute · ${substituteName} · ${substitution.status}${selected ? " ✓" : ""}`}
+                                disabled={props.busy}
+                                onPress={() => {
+                                  const nextSelections = {
+                                    ...reviewedSelectionByPath,
+                                    [pathKey]: { kind: "substitution" as const, substitutionId: substitution.id },
+                                  };
+                                  setReviewedIngredientAmounts((current) => ({
+                                    preview: props.preview,
+                                    byPath: Object.fromEntries(reviewedDemandAmounts.map((entry) => [
+                                      entry.pathKey,
+                                      entry.pathKey === pathKey ? String(entry.demand.required.value) : entry.input,
+                                    ])),
+                                    selectionByPath: nextSelections,
+                                    appliedOverrides: current.appliedOverrides,
+                                  }));
+                                  setLinkedMovementSelection({ preview: props.preview, byPath: {} });
+                                  props.onReviewedIngredientAmountsChange?.();
+                                }}
+                              />
+                            </View>
                           );
                         })}
                       </View>
@@ -1603,7 +1497,8 @@ export function CookScreen(props: CookScreenProps) {
             ) : null}
             {cookInputs ? (
               <View style={styles.card}>
-                <Text style={styles.strong}>Review ingredient use</Text>
+                <Text style={styles.strong}>{reviewedPreviewDirty || reviewedServingsDirty
+                  ? "Previous ingredient use · update preview" : "Review ingredient use"}</Text>
                 {cookInputs.map((input) => {
                   if ("linkedMovementId" in input) {
                     const movement = movementById.get(input.linkedMovementId);
@@ -1617,6 +1512,12 @@ export function CookScreen(props: CookScreenProps) {
                   return (
                     <Text style={styles.note} key={`${input.ingredientPath.join("/")}:${input.lotId}`}>
                       Use {quantity(input.quantity, input.unit)} from {pantryItem?.displayName ?? input.lotId}
+                      {pantryItem?.location ? ` · ${pantryItem.location}` : ""}
+                      {pantryItem?.openedAt ? " · opened" : ""}
+                      {pantryItem?.printedExpiry ? ` · ${pantryItem.printedExpiry.labelType ? labelNames[pantryItem.printedExpiry.labelType] : "printed"} ${pantryItem.printedExpiry.date} (${pantryItem.printedExpiry.source})` : ""}
+                      {pantryItem?.effectiveExpiry?.basis.includes("opened_shelf_life")
+                        ? ` · opening estimate ${pantryItem.effectiveExpiry.date}` : ""}
+                      {pantryItem?.freshnessAssessment?.assessment === "use_soon" ? " · use soon" : ""}
                     </Text>
                   );
                 })}
@@ -1629,12 +1530,144 @@ export function CookScreen(props: CookScreenProps) {
                     : props.onCookRecipe(props.preview!, cookInputs)}
                 />
               </View>
+            ) : props.pantryPending ? (
+              <Button label="Review queued changes in Kitchen" secondary disabled={props.busy} onPress={props.onBack} />
             ) : (
               <Text style={styles.warningText}>Cooking needs complete recipe evidence and enough convertible stock.</Text>
             )}
           </View>
         ) : null}
 
+
+        {matchingRecipeSuggestions.map((suggestion) => {
+          const advice = reviews.get(suggestion)!;
+          const recipe = {
+            ...suggestion.recipe,
+            servings: suggestion.servings,
+          };
+          return (
+            <View style={styles.card} key={`${recipe.id}@${recipe.version}`}>
+              <Text style={styles.strong}>{recipe.name}</Text>
+              {advice.inputs && advice.prioritized.length > 0 &&
+                <Text style={styles.note}>Uses {advice.prioritized.join(", ")} marked use soon</Text>}
+              <Text style={advice.check ? styles.warningText : styles.note}>{advice.summary}</Text>
+              <Button
+                label={`${props.selectedRecipeId === recipe.id ? "Previewing" : "Preview"} ${recipe.name}`}
+                secondary
+                disabled={props.busy}
+                onPress={() => showRecipe(recipe)}
+              />
+            </View>
+          );
+        })}
+
+        {matchingRecipes.filter(recipe => props.failedRecipeIds?.includes(recipe.id)
+          || (!props.failedRecipeIds && !matchingRecipeSuggestions.length)).map(recipe => (
+          <View key={recipe.id}>
+            {!props.busy && props.failedRecipeIds?.includes(recipe.id) &&
+              <Text style={styles.warningText}>Preview unavailable for {recipe.name}. Try again.</Text>}
+            <Button
+              label={`${props.selectedRecipeId === recipe.id ? "Previewing" : "Preview"} ${recipe.name}`}
+              secondary
+              disabled={props.busy}
+              onPress={() => showRecipe(recipe)}
+            />
+          </View>
+        ))}
+        {props.onLoadRecipeForEdit ? matchingRecipes.filter(recipe =>
+          !focused.length || focused.some(item => item.recipe.id === recipe.id)).map((recipe) => (
+          <View key={`edit-${recipe.id}`}>
+            <SmallButton
+              label={`Edit recipe ${recipe.name}`}
+              text={`Edit ${recipe.name} · version ${recipe.version}`}
+              disabled={formBusy}
+              onPress={() => { void beginRecipeEdit(recipe); }}
+            />
+            <SmallButton
+              label={`Copy recipe ${recipe.name}`}
+              text={`Make a copy of ${recipe.name}`}
+              disabled={formBusy}
+              onPress={() => { void beginRecipeEdit(recipe, true); }}
+            />
+            {recipe.version > 1 ? (
+              <>
+                <SmallButton
+                  label={`Browse versions of ${recipe.name}`}
+                  text={recipeHistorySelection?.recipeId === recipe.id ? "Hide earlier versions" : "Restore an earlier version"}
+                  disabled={formBusy}
+                  onPress={() => recipeHistorySelection?.recipeId === recipe.id
+                    ? closeRecipeHistory()
+                    : void showRecipeHistory(recipe)}
+                />
+                {recipeHistorySelection?.recipeId === recipe.id ? (
+                  <View style={styles.card}>
+                    <Text style={styles.note}>
+                      Latest version {recipe.version}. Choose an earlier version from 1 to {recipe.version - 1}.
+                      Saving it creates version {recipe.version + 1}.
+                    </Text>
+                    {recipeHistorySelection.loading ? (
+                      <Text style={styles.note}>Loading earlier recipe versions…</Text>
+                    ) : null}
+                    {recipeHistorySelection.error ? (
+                      <>
+                        <Text style={styles.warningText}>Could not load earlier versions. {recipeHistorySelection.error}</Text>
+                        <SmallButton
+                          label={`Retry earlier versions of ${recipe.name}`}
+                          text="Retry version list"
+                          disabled={formBusy}
+                          onPress={() => { void showRecipeHistory(recipe, recipeHistorySelection.versionInput); }}
+                        />
+                      </>
+                    ) : null}
+                    {recipeHistorySelection.versions ? (
+                      recipeHistorySelection.versions.length > 0 ? (
+                        <View style={styles.identityList}>
+                          {recipeHistorySelection.versions.map((version) => (
+                            <SmallButton
+                              key={version.version}
+                              label={`Restore version ${version.version} of ${recipe.name}`}
+                              text={`Version ${version.version} · ${version.name} · ${version.servings} servings${String(version.version) === recipeHistorySelection.versionInput ? " ✓" : ""}`}
+                              disabled={formBusy}
+                              onPress={() => setRecipeHistorySelection((current) => current?.recipeId === recipe.id
+                                ? { ...current, versionInput: String(version.version) } : current)}
+                            />
+                          ))}
+                        </View>
+                      ) : <Text style={styles.warningText}>No earlier saved versions are available.</Text>
+                    ) : null}
+                    <TextInput
+                      accessibilityLabel={`Earlier version of ${recipe.name}`}
+                      style={styles.correctionInput}
+                      value={recipeHistorySelection.versionInput}
+                      keyboardType="number-pad"
+                      editable={!formBusy}
+                      onChangeText={(versionInput) => setRecipeHistorySelection((current) => current?.recipeId === recipe.id
+                        ? { ...current, versionInput } : current)}
+                    />
+                    {recipeHistorySelection.versions && recipeHistorySelection.versionInput.trim()
+                      && !recipeHistorySelection.versions.some((version) => String(version.version) === recipeHistorySelection.versionInput.trim()) ? (
+                        <Text style={styles.warningText}>That earlier version is absent from the saved version list.</Text>
+                      ) : null}
+                    <SmallButton
+                      label={`Load earlier version of ${recipe.name}`}
+                      text="Load earlier version to edit"
+                      disabled={formBusy || recipeHistorySelection.loading
+                        || !/^[1-9]\d*$/.test(recipeHistorySelection.versionInput.trim())
+                        || !Number.isSafeInteger(Number(recipeHistorySelection.versionInput.trim()))
+                        || Number(recipeHistorySelection.versionInput.trim()) >= recipe.version
+                        || (recipeHistorySelection.versions !== null && !recipeHistorySelection.versions.some(
+                          (version) => String(version.version) === recipeHistorySelection.versionInput.trim()))}
+                      onPress={() => {
+                        const historicalVersion = Number(recipeHistorySelection.versionInput.trim());
+                        void beginRecipeEdit(recipe, false, historicalVersion);
+                      }}
+                    />
+                  </View>
+                ) : null}
+              </>
+            ) : null}
+          </View>
+        )) : null}
         <Text style={styles.sectionTitle}>{editingRecipe
           ? editingRecipe.restoringVersion !== undefined
             ? `Restore ${editingRecipe.name} · version ${editingRecipe.restoringVersion} into version ${editingRecipe.version + 1}`

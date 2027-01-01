@@ -3,6 +3,10 @@ import { createHash } from "node:crypto";
 import { unlink, writeFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { openDatabase, type Database } from "../db/client.js";
+import { inspectRestoredAccess } from "../db/restoredAccess.js";
+import { issueHouseholdSession } from "../household/sessionAccess.js";
+import { issueInvitation, inviteNewMember, prepareInvitation } from "../household/invitations.js";
+import { endMembership, registerHouseholdMember, revokeMemberSessions, setHouseholdOwner } from "../household/memberAdmin.js";
 import { runMigrations } from "../db/migrationRunner.js";
 import { operationStorageId, type AccessContext } from "../household/accessContext.js";
 import {
@@ -131,6 +135,14 @@ async function seedCurrent(databaseUrl: string, mediaRoot: string, expectedKind:
   const db = await requireDatabaseKind(databaseUrl, expectedKind);
   try {
     await seedIdentityAndProduct(db);
+    await setHouseholdOwner(db, access);
+    await registerHouseholdMember(db, { householdId, memberId: "former" }, "Former member");
+    assert.equal(await endMembership(db, access, "former"), "ended");
+    await issueHouseholdSession(db, access, new Date(Date.now() + 3600000));
+    const invitation = await issueInvitation(db, access, 1);
+    assert.ok(await prepareInvitation(db, invitation.code));
+    assert.equal(typeof await inviteNewMember(db, access, "Guest"), "object");
+    assert.deepEqual(await inspectRestoredAccess(db), { sessions: 1, invitations: 2, owners: 1 });
     await seedLedger(db);
     await seedMedia(db, mediaRoot);
     await insertCommittedOperation(
@@ -217,6 +229,9 @@ async function verifyHistoricalOperation(db: Database): Promise<void> {
 async function verifyCurrent(databaseUrl: string, mediaRoot: string, expectedKind: DatabaseKind): Promise<void> {
   const db = await requireDatabaseKind(databaseUrl, expectedKind);
   try {
+    assert.deepEqual(await inspectRestoredAccess(db), { sessions: 0, invitations: 0, owners: 1 });
+    assert.equal((await db.query("SELECT 1 FROM household_departures WHERE household_id=$1 AND member_id='former'", [householdId])).rows.length, 1);
+    assert.equal((await db.query("SELECT 1 FROM active_household_memberships WHERE household_id=$1 AND member_id='former'", [householdId])).rows.length, 0);
     const rules = await listMinimumStockRules(db, householdId);
     assert.equal(rules.length, 1);
     assert.deepEqual(rules[0]?.minimum, { value: 5, unit: "piece" });
@@ -376,6 +391,22 @@ switch (mode) {
   case "seed-current":
     await seedCurrent(databaseUrl, argument, databaseKind);
     break;
+  case "revoke-after-snapshot":
+  case "verify-restored-access": {
+    const db = await requireDatabaseKind(databaseUrl, databaseKind);
+    try {
+      if (mode === "revoke-after-snapshot") {
+        assert.equal(await revokeMemberSessions(db, access), 1);
+        assert.deepEqual(await inspectRestoredAccess(db), { sessions: 0, invitations: 0, owners: 1 });
+      } else {
+        assert.deepEqual(await inspectRestoredAccess(db), { sessions: 1, invitations: 2, owners: 1 });
+        assert.equal((await db.query("SELECT 1 FROM household_invitations WHERE claim_hash IS NOT NULL")).rows.length, 1);
+      }
+    } finally {
+      await db.close();
+    }
+    break;
+  }
   case "verify-current":
     await verifyCurrent(databaseUrl, argument, databaseKind);
     break;

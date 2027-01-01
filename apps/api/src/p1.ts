@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyRequest } from "fastify";
 import {
   type ReceiptDraft,
 } from "@groceries/domain";
-import type { Database } from "./db/database.js";
+import type { Database, DatabaseSession } from "./db/database.js";
 import { searchOpenFoodFactsProducts } from "./products/productData.js";
 import {
   historyLotMovements,
@@ -98,7 +98,7 @@ export interface P1RouteDependencies {
   stocktakePhotoAnalyzer?: StocktakePhotoAnalyzer;
   lookupExactOpenFoodFactsProduct?: typeof lookupExactOpenFoodFactsProduct;
   searchOpenFoodFactsProducts?: typeof import("./products/productData.js").searchOpenFoodFactsProducts;
-  processingOwner: string;
+  processingOwner: string | (() => string);
   fixtureReceipts?: Readonly<Record<"edeka" | "kaufland", ReceiptDraft>>;
 }
 
@@ -165,16 +165,14 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     throw new Error("Recovery photo detector and identity must be configured together");
   }
   const processingOwner = dependencies.processingOwner;
-  const receiptExtraction = receiptExtractionStrategies.length > 0
-    ? createReceiptExtractionService({
-        db,
-        mediaStore: receiptMediaStore,
-        strategies: receiptExtractionStrategies,
-        processingOwner,
-        loadDraft,
-        persistExtractedDraft: persistExtractedImageDraft,
-      })
-    : undefined;
+  const receiptExtraction = createReceiptExtractionService({
+    db,
+    mediaStore: receiptMediaStore,
+    strategies: receiptExtractionStrategies,
+    processingOwner,
+    loadDraft,
+    persistExtractedDraft: persistExtractedImageDraft,
+  });
   const receiptRecovery = createReceiptRecoveryService({
     db,
     mediaStore: receiptMediaStore,
@@ -183,16 +181,16 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     requireAccessibleProduct,
     isProvisionalProductId,
   });
+  const accessOptions = {
+    allowLegacyAccess: dependencies.allowLegacyAccess ?? true,
+    requireAuthenticatedSession: dependencies.requireAuthenticatedSession ?? false,
+  };
   const accessByRequest = new WeakMap<FastifyRequest, AccessContext>();
   app.addHook("preHandler", async (request) => {
+    if (request.method === "POST" && request.url === "/session/invitation") return;
+    if (request.url === "/session/join" && (request.method === "POST" || request.method === "DELETE")) return;
     if (request.url === "/health" || request.url === "/ready") return;
-    accessByRequest.set(
-      request,
-      await requireRequestAccess(db, request, {
-        allowLegacyAccess: dependencies.allowLegacyAccess ?? true,
-        requireAuthenticatedSession: dependencies.requireAuthenticatedSession ?? false,
-      }),
-    );
+    accessByRequest.set(request, await requireRequestAccess(db, request, accessOptions));
   });
   const accessFor = (request: FastifyRequest): AccessContext => {
     const access = accessByRequest.get(request);
@@ -200,33 +198,44 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
     return access;
   };
 
+  // Recheck after storage I/O. Only writes need to lock the session through commit.
+  const recheckAccess = async (request: FastifyRequest, tx?: DatabaseSession) => {
+    const expected = accessFor(request);
+    const current = await requireRequestAccess(tx ?? db, request, { ...accessOptions, lockForWrite: Boolean(tx) });
+    if (current.householdId !== expected.householdId || current.memberId !== expected.memberId) {
+      throw apiError(401, "Household access changed during the request");
+    }
+  };
+
   registerManualReceiptDraftRoute(app, {
     accessFor,
     apiError,
     createManualDraft: (access, body) => createManualReceiptDraft(db, access, body),
     readIntake: (householdId, intakeId) => readReceiptIntakeStatus(db, householdId, intakeId),
-    recoverFailedIntake: (access, intakeId, body) => recoverFailedReceiptIntake(db, receiptMediaStore, access, intakeId, body),
+    recoverFailedIntake: (request, intakeId, body) => recoverFailedReceiptIntake(
+      db, receiptMediaStore, accessFor(request), intakeId, body,
+      tx => recheckAccess(request, tx),
+    ),
   });
 
   const fixtureReceipts = dependencies.fixtureReceipts;
-  if (receiptExtraction) {
-    registerReceiptIntakeRoutes(app, {
-      accessFor,
-      apiError,
-      receiptExtraction,
-      dispatchReceiptExtraction: dependencies.receiptExtractionDispatcher,
-      ...(fixtureReceipts
-        ? {
-            createFixtureDraft: (access, body) => createDeterministicFixtureDraft(
-              db,
-              access,
-              fixtureReceipts,
-              body,
-            ),
-          }
-        : {}),
-    });
-  }
+  registerReceiptIntakeRoutes(app, {
+    accessFor,
+    apiError,
+    receiptExtraction,
+    enableImageIntake: receiptExtractionStrategies.length > 0,
+    dispatchReceiptExtraction: dependencies.receiptExtractionDispatcher,
+    ...(fixtureReceipts
+      ? {
+          createFixtureDraft: (access, body) => createDeterministicFixtureDraft(
+            db,
+            access,
+            fixtureReceipts,
+            body,
+          ),
+        }
+      : {}),
+  });
 
   registerReceiptRecoveryRoutes(app, {
     db,
@@ -305,6 +314,7 @@ export function registerP1Routes(app: FastifyInstance, db: Database, dependencie
   if (householdTransferStore) {
     registerHouseholdTransferRoutes(app, {
       db,
+      recheckAccess,
       accessFor,
       apiError,
       receiptMediaStore,

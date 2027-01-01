@@ -315,13 +315,15 @@ export async function readHouseholdTransferJson(archive: HouseholdTransferImport
 export async function* streamStagedRetainedMedia(
   archive: HouseholdTransferImportReader,
   payload: StagedRetainedMediaPayload,
+  signal?: AbortSignal,
 ): AsyncGenerator<Buffer> {
-  const reader = new JsonBytes(archive.readRange(payload.start, payload.end));
+  const reader = new JsonBytes(archive.readRange(payload.start, payload.end, signal));
   const hash = createHash("sha256");
   let sizeBytes = 0;
   let finalChunk: Buffer | undefined;
   try {
     for await (const bytes of decodedBase64String(reader)) {
+      signal?.throwIfAborted();
       sizeBytes += bytes.length;
       if (sizeBytes > payload.sizeBytes) invalid("reread media exceeds its accepted size");
       hash.update(bytes);
@@ -330,6 +332,7 @@ export async function* streamStagedRetainedMedia(
       if (sizeBytes === payload.sizeBytes) finalChunk = bytes;
       else yield bytes;
     }
+    signal?.throwIfAborted();
     if (await reader.peek() !== -1 || reader.position !== payload.end - payload.start
       || sizeBytes !== payload.sizeBytes || hash.digest("hex") !== payload.sha256) {
       invalid("reread media does not match its accepted bytes");

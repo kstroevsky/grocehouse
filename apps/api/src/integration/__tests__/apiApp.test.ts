@@ -8,6 +8,9 @@ import { edekaReceipt } from "@groceries/testing";
 import { openDatabase } from "../../db/client.js";
 import { createTestDatabase } from "../../db/testDatabase.js";
 import { createApiApp } from "../../apiApp.js";
+import { createFastifyApiApp } from "../../fastifyApiApp.js";
+import { requiredMigrationNames } from "../../db/migrationManifest.js";
+import { createNodeP1RouteDependencies } from "../../p1NodeDependencies.js";
 import { createLocalReceiptMediaStore } from "../../receipts/receiptMediaStore.js";
 import { pngUploadBytes } from "../../testing/receiptImageFixtures.js";
 
@@ -30,6 +33,9 @@ const productionRouteTree = `├── /health (GET, HEAD)
 ├── /household/sync (GET, HEAD)
 ├── /household/snapshot (GET, HEAD)
 ├── /household/members (GET, HEAD)
+│   └── /:memberId (DELETE)
+├── /household/invitations (POST)
+│   └── /:id (DELETE)
 ├── /household/transfer/exports (POST)
 │   └── /:sessionId (GET, HEAD)
 │       └── /chunks/:index (GET, HEAD)
@@ -54,6 +60,7 @@ const productionRouteTree = `├── /health (GET, HEAD)
 │   └── /retry (POST)
 ├── /receipt-drafts/manual (POST)
 ├── /receipt-drafts/from-image (POST)
+├── /receipt-drafts/from-observations (POST)
 ├── /receipt-drafts/:draftId (GET, HEAD)
 │   ├── /recovery-photos (POST, GET, HEAD)
 │   │   ├── /:photoId/detection (POST)
@@ -61,6 +68,7 @@ const productionRouteTree = `├── /health (GET, HEAD)
 │   │   └── /:photoId/candidates (POST)
 │   │       └── /:candidateId/assignment (PATCH)
 │   ├── /duplicate-review (PATCH)
+│   ├── /verified-prices (PATCH)
 │   ├── /lines/:lineId (PATCH)
 │   │   ├── /quantity (PATCH)
 │   │   └── /product (PATCH)
@@ -106,6 +114,9 @@ const productionRouteTree = `├── /health (GET, HEAD)
 ├── /shopping/minimum-stock-rules (GET, HEAD)
 ├── /shopping/minimum-stock/refresh (POST)
 ├── /session (GET, HEAD, DELETE)
+│   ├── /invitation (POST)
+│   ├── /join (POST, DELETE)
+│   └── /others (GET, HEAD, DELETE)
 ├── /stocktakes (POST)
 │   ├── /open (GET, HEAD)
 │   └── /:sessionId (GET, HEAD)
@@ -127,15 +138,36 @@ const productionRouteTree = `├── /health (GET, HEAD)
 ├── /lots/:lotId/movements (GET, HEAD)
 ├── /lots/:lotId/open (POST)
 ├── /lots/:lotId/printed-expiry (POST)
+├── /lots/:lotId/printed-label (POST)
 ├── /lots/:lotId/freshness-assessment (POST)
 ├── /lots/:lotId/relocate (POST)
 ├── /lots/:lotId/action (POST)
 └── /lots/:lotId/correct (POST)
 `;
 
+test("Linux without a server extractor retains native intake and excludes image and fixture routes", async () => {
+  const db = await createTestDatabase();
+  const app = await createFastifyApiApp(db, {
+    requiredMigrationNames,
+    routeDependencies: createNodeP1RouteDependencies({}, {}, "linux"),
+  });
+  try {
+    await app.ready();
+    assert.equal(app.printRoutes({ commonPrefix: false }),
+      productionRouteTree.replace("├── /receipt-drafts/from-image (POST)\n", ""));
+    assert.equal(app.hasRoute({ method: "POST", url: "/receipt-drafts/from-observations" }), true);
+    assert.equal(app.hasRoute({ method: "POST", url: "/receipt-drafts/from-image" }), false);
+    assert.equal(app.hasRoute({ method: "POST", url: "/receipt-drafts/from-fixture" }), false);
+  } finally {
+    await app.close();
+  }
+});
+
 test("production API composition preserves the route inventory and excludes fixture routes", async () => {
   const db = await createTestDatabase();
-  const app = await createApiApp(db);
+  const app = await createApiApp(db, {
+    routeDependencies: createNodeP1RouteDependencies({}, {}, "darwin"),
+  });
 
   try {
     await app.ready();
@@ -385,5 +417,21 @@ test("production API composition enforces the 25 MiB receipt upload boundary", a
   } finally {
     await app.close();
     await rm(mediaRoot, { recursive: true, force: true });
+  }
+});
+
+test("Linux without server OCR supports manual intake without exposing image or test routes", async () => {
+  const db = await createTestDatabase();
+  const app = await createFastifyApiApp(db, {
+    requiredMigrationNames,
+    routeDependencies: createNodeP1RouteDependencies({}, {}, "linux"),
+  });
+  try {
+    await app.ready();
+    assert.equal(app.hasRoute({ method: "POST", url: "/receipt-drafts/manual" }), true);
+    assert.equal(app.hasRoute({ method: "POST", url: "/receipt-drafts/from-image" }), false);
+    assert.equal(app.hasRoute({ method: "POST", url: "/receipt-drafts/from-fixture" }), false);
+  } finally {
+    await app.close();
   }
 });

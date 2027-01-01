@@ -65,6 +65,7 @@ test("Open Food Facts v3 success response resolves the exact requested barcode",
       product_quantity_unit: "l",
       ingredients_text: "Water, tea extract",
       allergens: "en:unknown",
+      nutrition_data_per: "serving",
       nutriments: { energy_kcal_100g: 19 },
     },
   }));
@@ -76,18 +77,21 @@ test("Open Food Facts v3 success response resolves the exact requested barcode",
   assert.deepEqual(product.marketTags, ["en:netherlands"]);
   assert.deepEqual(product.packageQuantity, { value: 1.5, unit: "l" });
   assert.equal(product.ingredients, "Water, tea extract");
+  assert.equal(product.nutriments?.nutrition_data_per, "serving");
 });
 
 test("Open Food Facts rejects a provider record whose returned barcode differs", async () => {
-  const product = await lookupOpenFoodFactsProduct(validBarcode, async () => jsonResponse({
+  await assert.rejects(lookupOpenFoodFactsProduct(validBarcode, async () => jsonResponse({
     status: "success",
     product: { code: "8711327624528", product_name: "Different product" },
-  }));
-  assert.equal(product, null);
+  })), /unverified product data/);
+  await assert.rejects(lookupOpenFoodFactsProduct(validBarcode, async () => jsonResponse({
+    status: "success", product: { code: validBarcode },
+  })), /unverified product data/);
 });
 
 test("Open Food Facts missing products return null and HTTP failures remain errors", async () => {
-  const missing = await lookupOpenFoodFactsProduct(validBarcode, async () => jsonResponse({ status: "failure" }));
+  const missing = await lookupOpenFoodFactsProduct(validBarcode, async () => jsonResponse({ status: "failure", result: { id: "product_not_found" } }));
   assert.equal(missing, null);
   await assert.rejects(
     lookupOpenFoodFactsProduct(validBarcode, async () => jsonResponse({ message: "rate limited" }, 429)),
@@ -387,4 +391,93 @@ test("USDA nutrition details preserve the provider payload and report rate limit
     fetchUsdaFoodDetails(123456, "test-key", async () => jsonResponse({ message: "rate limited" }, 429)),
     /HTTP 429/,
   );
+});
+
+test("restricted retail codes never reach external providers, including padded forms", async () => {
+  let calls = 0;
+  const fetcher = async () => { calls++; return jsonResponse({}); };
+  for (const code of ["22160195", "0000022160195", "00000022160195", "2000000000008", "0200000000004"]) {
+    assert.equal(normalizeGtin(code), code);
+    for (const lookup of [lookupOpenFoodFactsProduct, fetchOpenPrices, fetchExactWebProductSources]) {
+      await assert.rejects(lookup(code, fetcher), /local|retailer/i);
+    }
+  }
+  assert.equal(calls, 0);
+});
+
+test("equivalent UPC-A and padded EAN echo identify one retail item", async () => {
+  const product = await lookupOpenFoodFactsProduct("036000291452", async () => jsonResponse({
+    status: 1, product: { code: "0036000291452", product_name: "Example" },
+  }));
+  assert.equal(product?.barcode, "036000291452");
+});
+
+test("a related offer cannot validate another product's web facts", async () => {
+  const url = "https://example.test/other";
+  const sources = await fetchExactWebProductSources(validBarcode, async () => jsonResponse({
+    results: [{ url, content: "Product name: Other pack\nBarcode: 3017620422003\nRelated offers\nBarcode: " + validBarcode }],
+  }));
+  assert.deepEqual(sources, []);
+});
+
+test("public prices need exact identity and a usable basis without private metadata", async () => {
+  const row = { id: 1, type: "PRODUCT", product_code: validBarcode, price: 2, currency: "EUR" };
+  const observations = await fetchOpenPrices(validBarcode, async () => jsonResponse({ items: [
+    { ...row, product_code: null }, { ...row, type: "CATEGORY" }, { ...row, duplicate_of: 10 },
+    { ...row, price: -1 }, { ...row, price_per: "unknown" }, { ...row, currency: "u" },
+    { ...row, receipt_quantity: 0 }, { ...row, id: 2, location: { osm_name: "Market", lat: 1 }, proof: { id: 42, owner: "private" } },
+  ] }));
+  assert.deepEqual(observations.map(item => item.id), ["2"]);
+  assert.equal(observations[0]?.storeName, "Market");
+  assert.doesNotMatch(JSON.stringify(observations), /private|lat"/);
+});
+
+test("packaged product totals must agree with the text before lookup or search can select them", async () => {
+  const product = { code: validBarcode, product_name: "Waffles", quantity: "6 × 90 g",
+    product_quantity: 90, product_quantity_unit: "g" };
+  const lookup = (fields: Record<string, unknown>) => lookupOpenFoodFactsProduct(validBarcode,
+    async () => jsonResponse({ status: "success", product: { ...product, ...fields } }));
+  await assert.rejects(lookup({}), /540 g.*90 g.*one item/i);
+  assert.deepEqual(await searchOpenFoodFactsProducts("Waffles", async () => jsonResponse({ hits: [product] })), []);
+  assert.deepEqual((await lookup({ product_quantity: 540 }))?.packageQuantity, { value: 540, unit: "g" });
+  assert.deepEqual((await lookup({ product_quantity: 0.54, product_quantity_unit: "kg" }))?.packageQuantity,
+    { value: 0.54, unit: "kg" });
+  assert.deepEqual((await lookup({ product_quantity: undefined }))?.packageQuantity, { value: 540, unit: "g" });
+  await assert.rejects(lookup({ product_quantity: 540, product_quantity_unit: "ml" }), /package/i);
+  for (const quantity of ["300–500 g", "2x3x90 g", "90 g per serving", "400 g drained 240 g", "0 g", "3%", "90 oz"]) {
+    assert.equal((await lookup({ quantity }))?.packageQuantity, undefined, quantity);
+  }
+});
+
+test("catalog keeps an explicit net amount separate from drained and serving declarations", async () => {
+  const lookup = (quantity: string, grams: number) => lookupOpenFoodFactsProduct(validBarcode,
+    async () => jsonResponse({ status: "success", product: { code: validBarcode, product_name: "Beans",
+      quantity, product_quantity: grams, product_quantity_unit: "g" } }));
+  const label = "Net 400 g; drained 240 g; 4 servings";
+  const product = await lookup(label, 400);
+  assert.equal(product?.quantityText, label);
+  assert.deepEqual(product?.packageQuantity, { value: 400, unit: "g" });
+  await assert.rejects(lookup(label, 240), /400 g.*240 g/);
+  await assert.rejects(lookup("400 g (500 g drained)", 400), /exceeds/);
+  assert.equal((await lookup("4 servings", 4))?.packageQuantity, undefined);
+  assert.equal((await lookup("240 g drained", 240))?.packageQuantity, undefined);
+});
+
+test("exact lookup keeps ingredient language, allergen text, trace warnings and label claims separate", async () => {
+  const product = await lookupOpenFoodFactsProduct(validBarcode, async input => {
+    const fields = new URL(input).searchParams.get("fields")?.split(",");
+    for (const field of ["traces", "traces_tags", "labels", "lang"]) assert.ok(fields?.includes(field));
+    return jsonResponse({ status: "success", product: {
+      code: validBarcode, product_name: "Breakfast bar", lang: "en", ingredients_text: "Oats",
+      ingredients_text_de: "Hafer", allergens: "en:unknown", allergens_tags: ["en:unknown"],
+      traces: "May contain nuts", traces_tags: ["en:nuts"], labels: "Gluten-free, Organic",
+    } });
+  });
+  assert.equal(product?.ingredients, "Hafer");
+  assert.equal(product?.ingredientLanguage, "de");
+  assert.equal(product?.allergens, undefined);
+  assert.equal(product?.allergenTags, undefined);
+  assert.equal(product?.traces, "May contain nuts");
+  assert.deepEqual(product?.traceTags, ["en:nuts"]);
+  assert.equal(product?.labelClaims, "Gluten-free, Organic");
 });

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createNativeReceiptSubmission, nativeReceiptFingerprint } from "../../receipts/intake/createNativeReceiptSubmission";
 import { ApiRequestError } from "../../api/request";
+import type { ReceiptIntakeStatus } from "../../api/receipts";
 import {
   dispatchOutboxOperation,
   InvalidOutboxOperationError,
@@ -191,6 +193,69 @@ test("mobile replay maps printed-total edits to the guarded receipt API", async 
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+function nativeReplayFixture(sessionId: string) {
+  const submission = createNativeReceiptSubmission({
+    intakeId: sessionId, purchaseDay: "2026-11-22",
+    sourceContentType: "image/png", sourceSizeBytes: 123, sourceSha256: "a".repeat(64),
+    native: {
+      engine: "mlkit-latin-bundled", imageWidth: 800, imageHeight: 600, rotationDegrees: 0,
+      coordinateSystem: "mlkit-image-pixels",
+      lines: [{ id: "l1", text: "SUMME", bounds: { left: 10, top: 10, right: 100, bottom: 60 },
+        corners: null, confidence: 0.9, elements: [] }],
+    },
+  });
+  const source = { originalName: "receipt.png", sha256: submission.imageSha256, sizeBytes: 123, contentType: "image/png" };
+  const intake = { intakeId: sessionId, state: "completed" as const, draftId: "draft-id",
+    nativeFingerprint: nativeReceiptFingerprint(submission), source };
+  return { submission, source, intake };
+}
+
+test("native replay checks the accepted file identity before loading its review", async () => {
+  const sessionId = "session-native-replay";
+  const { submission, source, intake } = nativeReplayFixture(sessionId);
+  let reads = 0;
+  const transport = createMobileReplayTransport({
+    fetchReceiptIntakeStatus: async () => intake,
+    fetchDraft: async () => { reads++; return { id: "draft-id" } as Awaited<ReturnType<typeof import("../../api").fetchDraft>>; },
+    createNativeImageDraft: async () => { throw new Error("unexpected resubmission"); },
+  });
+  const retry = () => transport.createReceiptDraft({
+    sessionId, originalName: source.originalName, uri: "file:///saved.png", nativeSubmission: submission,
+    operationId: "receipt-draft:" + sessionId, attempts: 1, eventAt: "2026-11-22T12:00:00.000Z",
+  });
+  for (const change of [{ sizeBytes: 124 }, { contentType: "image/jpeg" }, { sha256: "b".repeat(64) }]) {
+    intake.source = { ...source, ...change };
+    await assert.rejects(retry(), InvalidOutboxOperationError);
+  }
+  assert.equal(reads, 0);
+  intake.source = source;
+  assert.deepEqual(await retry(), { id: "draft-id" });
+  assert.equal(reads, 1);
+});
+
+test("retry checks both receipt files before reconciling a lost response", async () => {
+  const sessionId = "paired-receipt";
+  const hash = "b".repeat(64);
+  let accepted: string | undefined;
+  let retries = 0;
+  const transport = createMobileReplayTransport({
+    fetchReceiptIntakeStatus: async () => ({ intakeId: sessionId, state: "completed", originalSha256: accepted }),
+    retryAcceptedReceiptIntake: async () => { retries++; return { id: "saved" }; },
+    receiptSourceAvailable: () => false,
+  });
+  const retry = () => transport.createReceiptDraft({
+    sessionId, originalName: "receipt.jpg", uri: `file:///receipt-sources/receipt-pair.heic-${hash}.jpg`,
+    operationId: "receipt-draft:" + sessionId, attempts: 1, eventAt: "2026-11-22T12:00:00.000Z",
+  });
+  await assert.rejects(retry(), InvalidOutboxOperationError);
+  accepted = "a".repeat(64);
+  await assert.rejects(retry(), InvalidOutboxOperationError);
+  assert.equal(retries, 0);
+  accepted = hash;
+  assert.deepEqual(await retry(), { id: "saved" });
+  assert.equal(retries, 1);
 });
 
 test("replayed receipt draft reconciles an accepted intake before preparing historical bytes", async () => {
@@ -697,6 +762,17 @@ test("invalid durable commands mark the row failed", async () => {
   ]);
 });
 
+test("retrying one purchase clears its telemetry but counts only the purchase as recovered", async () => {
+  const { events, runtime } = makeRuntime([
+    { ...row("purchase"), kind: "receipt_manual_draft_create" },
+    { ...row("retry"), kind: "receipt_retry_action" },
+    { ...row("press"), kind: "receipt_review_control_press" },
+  ]);
+  const result = await createOutboxReplayCoordinator(runtime).replayQueuedOperations();
+  assert.deepEqual(events.filter(event => event.startsWith("clear:")), ["clear:purchase", "clear:retry", "clear:press"]);
+  assert.deepEqual(result, { succeeded: 1, failed: 0 });
+});
+
 test("queue replay stops after the first failed row", async () => {
   const { events, runtime } = makeRuntime([row("one"), row("two"), row("three")]);
   runtime.dispatch = async (queued) => {
@@ -755,6 +831,27 @@ test("bulk replay requests scheduled gating while targeted replay can bypass it"
   const targeted = await coordinator.replayThroughOperation(queued.operation_id);
   assert.equal(targeted?.kind, "receipt_draft_create");
   assert.deepEqual(includeScheduledRequests, [false, true]);
+});
+
+test("explicit queue retry includes scheduled work once and keeps automatic backoff after another failure", async () => {
+  const { runtime, events } = makeRuntime([]);
+  const scheduled = row("scheduled");
+  const later = row("later");
+  const reads: boolean[] = [];
+  runtime.pendingRows = async options => {
+    reads.push(Boolean(options?.includeScheduled));
+    return options?.includeScheduled ? [scheduled, later] : [];
+  };
+  runtime.dispatch = async item => {
+    events.push("dispatch:" + item.operation_id);
+    throw new Error("offline");
+  };
+  const coordinator = createOutboxReplayCoordinator(runtime);
+  assert.deepEqual(await coordinator.replayQueuedOperations(), { succeeded: 0, failed: 0 });
+  assert.deepEqual(await coordinator.replayQueuedOperations("retry"), { succeeded: 0, failed: 1 });
+  assert.deepEqual(await coordinator.replayQueuedOperations(), { succeeded: 0, failed: 0 });
+  assert.deepEqual(reads, [false, true, false]);
+  assert.deepEqual(events.filter(event => event.startsWith("dispatch:")), ["dispatch:scheduled"]);
 });
 
 test("replay through target returns null when an earlier row fails", async () => {
@@ -820,6 +917,71 @@ test("manual purchase replay reloads authoritative review and retains identity i
   assert.deepEqual(calls, [operationId, initial.id, operationId, initial.id]);
 });
 
+
+test("manual recovery verifies saved Android and HEIC evidence before writing or reopening a completed intake", async () => {
+  const sessionId = "session-native-recovery";
+  const { submission, intake } = nativeReplayFixture(sessionId);
+  const originalSha256 = "b".repeat(64);
+  const operationId = `receipt-manual-recovery:${sessionId}`;
+  const evidence = { storeName: "Market", purchasedAt: "2026-12-02T10:00:00.000Z", printedTotalMinor: 199,
+    lines: [{ label: "Apple", quantity: { value: 1, unit: "piece" }, paidMinor: 199 }] };
+  const serialized = serializeOutboxPayload({
+    sessionId, originalName: "receipt.png", nativeSubmission: submission, evidence,
+    uri: `file:///receipt-sources/receipt-pair.heic-${originalSha256}.jpg`,
+  });
+  const queued = { ...row(operationId), attempts: 1, kind: "receipt_manual_intake_recover",
+    payload_json: serialized.payloadJson, payload_hash: serialized.payloadHash };
+  const completed = { ...intake, originalSha256 };
+  const failed = { ...completed, state: "failed" as const, draftId: undefined };
+  let status: ReceiptIntakeStatus = completed;
+  const calls: string[] = [];
+  let winner = completed;
+  const transport = createMobileReplayTransport({
+    fetchReceiptIntakeStatus: async () => { calls.push("status"); return status; },
+    recoverFailedReceiptIntake: async (id, body) => {
+      calls.push("write");
+      assert.equal(id, sessionId);
+      assert.deepEqual(body, { ...evidence, operationId });
+      status = winner;
+      throw new ApiRequestError("completed elsewhere", 409);
+    },
+    fetchDraft: async id => {
+      calls.push("draft");
+      assert.equal(id, intake.draftId);
+      return { id } as Awaited<ReturnType<typeof import("../../api").fetchDraft>>;
+    },
+  });
+  const retry = () => dispatchOutboxOperation(queued, transport);
+  for (const patch of [{ nativeFingerprint: undefined }, { originalSha256: undefined },
+    { source: { ...intake.source, sizeBytes: 124 } }]) {
+    status = { ...failed, ...patch };
+    await assert.rejects(retry(), InvalidOutboxOperationError);
+    assert.deepEqual(calls.splice(0), ["status"]);
+  }
+  const { runtime, events } = makeRuntime([queued]);
+  runtime.dispatch = item => dispatchOutboxOperation(item, transport);
+  const replay = createOutboxReplayCoordinator(runtime);
+  status = { ...failed, state: "processing" };
+  await replay.replayQueuedOperations();
+  assert.ok(events.some(event => event.startsWith("pending:")));
+  status = { ...completed, nativeFingerprint: "d".repeat(64) };
+  await replay.replayQueuedOperations();
+  assert.ok(events.some(event => event.startsWith("failed:")));
+  assert.ok(!events.some(event => event.startsWith("apply:") || event.startsWith("clear:")));
+  assert.deepEqual(calls.splice(0), ["status", "status"]);
+
+  status = completed;
+  await retry();
+  assert.deepEqual(calls.splice(0), ["status", "draft"]);
+  status = failed;
+  winner = { ...completed, nativeFingerprint: "c".repeat(64) };
+  await assert.rejects(retry(), InvalidOutboxOperationError);
+  assert.deepEqual(calls.splice(0), ["status", "write", "status"]);
+  status = failed;
+  winner = completed;
+  await retry();
+  assert.deepEqual(calls, ["status", "write", "status", "draft"]);
+});
 
 test("manual receipt recovery keeps the command through lost responses and reconciles the authoritative completed review", async () => {
   const sessionId = "recovery-session-1";
@@ -1085,4 +1247,32 @@ test("shopping partial rule refresh distinguishes permanent conflict from ambigu
     assert.match(events.at(-1) ?? "", new RegExp(`^${expected}:${queued.operation_id}:.*saved on server`));
     assert.equal(events.some(event => event.startsWith("clear:")), false);
   }
+});
+
+test("price replay retains the same intent until the latest review can replace a lost reply", async () => {
+  const saved = { id: "draft-prices", reviewRevision: 2 } as Awaited<ReturnType<typeof import("../../api").fetchDraft>>;
+  const latest = { ...saved, reviewRevision: 3 };
+  const requests: unknown[] = [];
+  const command = { draftId: saved.id, reviewRevision: 1, paidMinor: 100, role: "stock", lineIds: ["a", "c"] };
+  const serialized = serializeOutboxPayload(command);
+  const queued = { ...row("prices-replay-1"), kind: "receipt_price_check", payload_json: serialized.payloadJson, payload_hash: serialized.payloadHash };
+  const transport = createMobileReplayTransport({
+    verifyReceiptPrices: async (request) => {
+      requests.push(request);
+      if (requests.length === 1) throw new Error("lost reply");
+      return saved;
+    },
+    fetchDraft: async () => {
+      if (requests.length === 2) throw new ApiRequestError("unavailable", 404);
+      if (requests.length === 3) return { ...saved, id: "another-draft" };
+      if (requests.length === 4) return { ...saved, reviewRevision: 1 };
+      return latest;
+    },
+  });
+  for (let attempts = 0; attempts < 4; attempts++) {
+    await assert.rejects(dispatchOutboxOperation({ ...queued, attempts }, transport), error => replayFailureState(error) === "pending");
+  }
+  const result = await dispatchOutboxOperation({ ...queued, attempts: 4 }, transport);
+  assert.deepEqual(result.result, latest);
+  assert.deepEqual(requests, Array(5).fill({ ...command, operationId: queued.operation_id, eventAt: queued.event_at }));
 });

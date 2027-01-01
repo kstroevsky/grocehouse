@@ -1,9 +1,12 @@
-import type { CreateManualReceiptDraftRequest, ReceiptLineQuantityCommand, ReceiptReviewControlPressAction } from "@groceries/contracts";
+import { receiptOriginalDigest } from "@groceries/contracts";
+import type { ReceiptPriceCheckCommand, ReviewedReceiptRole, CreateManualReceiptDraftRequest, ReceiptLineQuantityCommand, ReceiptReviewControlPressAction } from "@groceries/contracts";
 import { mobileRequestHeaders } from "../household/requestIdentity";
 import { API_BASE, requestJson, requestMobileResponseJson } from "./request";
 import type { ConfirmDraftResult, ExternalProductCandidate, ProductDetail, RecoveryPhoto, ReviewDraft } from "./types";
 
 export interface ReceiptIntakeStatus {
+  originalSha256?: string;
+  nativeFingerprint?: string;
   intakeId: string;
   state: "pending" | "processing" | "failed" | "completed";
   draftId?: string;
@@ -34,6 +37,13 @@ function reviewDraftFromResponse(result: ReceiptDraftResponse): ReviewDraft {
   throw new Error("Receipt intake response did not include a review draft or queued intake");
 }
 
+function appendOriginal(form: FormData, uri: string) {
+  const digest = receiptOriginalDigest(uri);
+  if (!digest) return {};
+  form.append("original", { uri: uri + ".heic", name: "original.heic", type: "image/heic" } as unknown as Blob);
+  return { headers: { "x-receipt-original-sha256": digest } };
+}
+
 export async function createImageDraft(args: {
   intakeId: string;
   uri: string;
@@ -41,15 +51,29 @@ export async function createImageDraft(args: {
   contentType?: "image/jpeg" | "image/png";
 }): Promise<ReviewDraft> {
   const form = new FormData();
+  const original = appendOriginal(form, args.uri);
   const lowerName = args.originalName.toLowerCase();
   const type = args.contentType ?? (lowerName.endsWith(".png") ? "image/png" : "image/jpeg");
   form.append("file", { uri: args.uri, name: args.originalName, type } as unknown as Blob);
   const result = await requestMobileResponseJson<ReceiptDraftResponse>(
     `${API_BASE}/receipt-drafts/from-image?intakeId=${encodeURIComponent(args.intakeId)}`,
-    {
-    method: "POST",
-    body: form,
-    },
+    { method: "POST", ...original, body: form },
+  );
+  return reviewDraftFromResponse(result);
+}
+
+export async function createNativeImageDraft(args: {
+  uri: string;
+  originalName: string;
+  submission: import('@groceries/contracts').AndroidReceiptObservationSubmission;
+}): Promise<ReviewDraft> {
+  const form = new FormData();
+  form.append('metadata', JSON.stringify(args.submission));
+  const original = appendOriginal(form, args.uri);
+  const type = args.submission.imageContentType;
+  form.append('file', { uri: args.uri, name: args.originalName, type } as unknown as Blob);
+  const result = await requestMobileResponseJson<ReceiptDraftResponse>(
+    `${API_BASE}/receipt-drafts/from-observations`, { method: 'POST', ...original, body: form },
   );
   return reviewDraftFromResponse(result);
 }
@@ -240,6 +264,15 @@ export async function resolveDuplicateReview(
   return result.draft;
 }
 
+export async function verifyReceiptPrices(command: ReceiptPriceCheckCommand & { operationId: string; eventAt: string }) {
+  const { draftId, ...body } = command;
+  const result = await requestJson<{ draft: ReviewDraft }>(
+    `/receipt-drafts/${encodeURIComponent(draftId)}/verified-prices`,
+    { method: "PATCH", body: JSON.stringify(body) },
+  );
+  return result.draft;
+}
+
 export async function updateDraftLineAmount(
   draft: Pick<ReviewDraft, "id" | "reviewRevision">,
   lineId: string,
@@ -247,6 +280,7 @@ export async function updateDraftLineAmount(
   operationId?: string,
   eventAt?: string,
   textEntryCharacters?: number,
+  reviewedRole?: ReviewedReceiptRole,
 ): Promise<ReviewDraft> {
   const result = await requestJson<{ draft: ReviewDraft }>(
     `/receipt-drafts/${encodeURIComponent(draft.id)}/lines/${encodeURIComponent(lineId)}`,
@@ -254,6 +288,7 @@ export async function updateDraftLineAmount(
       method: "PATCH",
       body: JSON.stringify({
         paidMinor,
+        ...(reviewedRole ? { reviewedRole } : {}),
         ...(textEntryCharacters !== undefined ? { textEntryCharacters } : {}),
         ...(operationId ? { operationId, reviewRevision: draft.reviewRevision, ...(eventAt ? { eventAt } : {}) } : {}),
       }),

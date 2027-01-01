@@ -1,7 +1,7 @@
 {
-  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "$schema": "./node_modules/wrangler/config-schema.json",
   "name": "grocehouse-api-pilot",
-  "main": "src/cloudflareWorker.ts",
+  "main": "src/workerEntry.ts",
   "compatibility_date": "2026-11-28",
   "compatibility_flags": ["nodejs_compat"],
   "hyperdrive": [
@@ -31,7 +31,18 @@
       {
         "queue": "grocehouse-receipt-extraction-pilot",
         "max_batch_size": 1,
-        "max_batch_timeout": 1
+        "max_batch_timeout": 1,
+        "max_retries": 3,
+        "retry_delay": 60,
+        "dead_letter_queue": "grocehouse-receipt-extraction-pilot-dlq"
+      },
+      {
+        "queue": "grocehouse-receipt-extraction-pilot-dlq",
+        "max_batch_size": 1,
+        "max_batch_timeout": 1,
+        "max_retries": 3,
+        "retry_delay": 60,
+        "dead_letter_queue": "grocehouse-receipt-extraction-recovery-dlq"
       }
     ]
   }

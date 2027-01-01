@@ -16,15 +16,15 @@ export type MobileHouseholdRuntimeState = MobileOutboxReplayState
   & Omit<MobileHouseholdSyncState, "replayQueuedOperations">;
 
 export interface MobileHouseholdReplay {
-  replayQueuedOperations(): Promise<{ succeeded: number; failed: number }>;
+  replayQueuedOperations(mode?: "retry"): Promise<{ succeeded: number; failed: number }>;
   replayThroughOperation(operationId: string): Promise<ReplayDispatchResult | null>;
 }
 
 export interface MobileHouseholdSync {
   refreshLocal(): Promise<void>;
-  refreshHouseholdPantry(): Promise<void>;
-  refreshRemote(): Promise<void>;
-  synchronize(): Promise<{ succeeded: number; failed: number }>;
+  refreshHouseholdPantry(mode?: "current"): Promise<void>;
+  refreshRemote(mode?: "current"): Promise<void>;
+  synchronize(mode?: "current"): Promise<{ succeeded: number; failed: number }>;
   refreshAfterFailedOperation(row: OutboxRow | null): Promise<void>;
 }
 

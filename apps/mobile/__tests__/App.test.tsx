@@ -4,6 +4,7 @@ import { useCameraPermissions } from "expo-camera";
 import { useState } from "react";
 import { BackHandler } from "react-native";
 import App from "../App";
+import { CookScreen } from "../src/screens/cookScreen";
 import * as productsApi from "../src/api/products";
 import {
   closePreparedDish,
@@ -13,6 +14,7 @@ import {
   eatPreparedDish,
   freezePreparedDish,
   fetchHouseholdMembers,
+  endHouseholdMembership,
   fetchHouseholdStatistics,
   fetchPriceHistoryPage,
   fetchPurchaseHistoryPage,
@@ -43,7 +45,10 @@ import { createMobileHouseholdLifecycle } from "../src/household/mobileHousehold
 import { createMobileHouseholdRuntime } from "../src/household/mobileHouseholdRuntime";
 import {
   clearMobileSession,
+  forgetPendingJoin,
   installMobileSession,
+  joinHousehold,
+  previewInvitation,
   loadMobileSession,
   revokeAndClearMobileSession,
 } from "../src/household/mobileSession";
@@ -59,6 +64,7 @@ import { useMobileHouseholdState } from "../src/household/mobileHouseholdState";
 import { createMobileInventoryActions } from "../src/inventory/mobileInventory";
 import { useMobileInventoryUiState } from "../src/inventory/mobileInventoryUiState";
 import {
+  activeReceiptSession,
   clearHouseholdTransferImportAttempt,
   enqueueOperation,
   outboxOperation,
@@ -85,7 +91,10 @@ import { useMobileActionFeedback } from "../src/ui/mobileActionFeedback";
 jest.mock("../src/household/mobileHouseholdLifecycle", () => ({ createMobileHouseholdLifecycle: jest.fn() }));
 jest.mock("../src/household/mobileSession", () => ({
   clearMobileSession: jest.fn(),
+  forgetPendingJoin: jest.fn(),
   installMobileSession: jest.fn(),
+  joinHousehold: jest.fn(),
+  previewInvitation: jest.fn(),
   loadMobileSession: jest.fn(),
   revokeAndClearMobileSession: jest.fn(),
 }));
@@ -112,6 +121,7 @@ jest.mock("../src/api/shopping", () => ({
 }));
 jest.mock("../src/api/household", () => ({
   fetchHouseholdMembers: jest.fn(),
+  endHouseholdMembership: jest.fn(),
 }));
 jest.mock("../src/api/inventory", () => ({
   fetchHouseholdStatistics: jest.fn(),
@@ -133,6 +143,7 @@ jest.mock("../src/household/mobileHouseholdTransfer", () => ({
   importHouseholdTransferArchive: jest.fn(),
 }));
 jest.mock("../src/localDb", () => ({
+  activeReceiptSession: jest.fn(),
   clearHouseholdTransferImportAttempt: jest.fn(),
   enqueueOperation: jest.fn(),
   outboxOperation: jest.fn(),
@@ -301,6 +312,7 @@ beforeEach(() => {
   jest.mocked(outboxOperation).mockImplementation(async (_db, _access, id) => preparationQueue.get(id) ?? null);
   jest.mocked(unresolvedOutbox).mockImplementation(async () => [...preparationQueue.values()]);
   hardwareBackHandlers = [];
+  jest.mocked(activeReceiptSession).mockResolvedValue(null);
   jest.mocked(readHouseholdTransferImportAttempt).mockResolvedValue(null);
   jest.mocked(readHouseholdTransferExportAttempt).mockResolvedValue(null);
   jest.mocked(restoreHouseholdTransferPendingOutbox).mockResolvedValue({ inserted: 0, existing: 0 });
@@ -664,6 +676,7 @@ beforeEach(() => {
       rejectRecoveryEvidence: jest.fn(async () => false),
       savePrintedTotal: jest.fn(),
       savePurchaseDate: jest.fn(),
+      verifyPrices: jest.fn(),
       saveReviewedAmount: jest.fn(),
       saveReviewedQuantity: jest.fn(async () => true),
       rememberProductIdentity: jest.fn(),
@@ -702,7 +715,7 @@ beforeEach(() => {
       },
       refreshProductPrices: jest.fn(async () => {}),
       refreshProductWebFacts: jest.fn(async () => {}),
-      saveManualProductFact: jest.fn(async () => {}),
+      saveManualProductFact: jest.fn(async () => true),
       searchGenericFood: jest.fn(async () => {}),
       selectGenericFood: jest.fn(async () => {}),
     };
@@ -743,10 +756,11 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   await waitFor(() => expect(screen.getByRole("button", { name: "Add purchase" })).toBeEnabled());
   expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
 
-  fireEvent.press(screen.getByRole("button", { name: "Transfer" }));
-  await waitFor(() => expect(screen.getByRole("header", { name: "Household transfer" })).toBeTruthy());
+  fireEvent.press(screen.getByRole("button", { name: "Household" }));
+  await waitFor(() => expect(screen.getByRole("header", { name: "Household" })).toBeTruthy());
   fireEvent.press(screen.getByRole("button", { name: "Export household archive" }));
   await waitFor(() => expect(exportHouseholdTransferArchive).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(setActionMessage).toHaveBeenCalledWith(expect.stringContaining("SHA-256 " + "b".repeat(64))));
   fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
   expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
 
@@ -847,6 +861,140 @@ test("App entry flow wires navigation through every rendered mobile screen", asy
   expect(invalidateProductRequests).toHaveBeenCalledTimes(1);
   expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
 }, 20_000);
+
+test("Cook carries the selected lot and pending stock, then clears focus without reloading", async () => {
+  jest.mocked(unresolvedOutbox).mockResolvedValue([{
+    operation_id: "pending-use", kind: "consume", state: "pending", attempts: 0,
+    payload_json: "{}", payload_hash: "test", event_at: "2026-01-01T00:00:00Z",
+    last_error: null, next_retry_at: null,
+  }]);
+  render(<App />);
+  const button = await screen.findByRole("button", { name: "Cook with this lot of Whole milk" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.press(button);
+  const cook = () => screen.UNSAFE_getByType(CookScreen).props;
+  await waitFor(() => expect(cook().recipeSuggestions).toHaveLength(2));
+  expect(cook().focusLotId).toBe(pantryItem.lotId);
+  expect(cook().pantryPending).toBe(true);
+  act(() => cook().onClearFocus());
+  expect(cook().focusLotId).toBeUndefined();
+  expect(fetchRecipes).toHaveBeenCalledTimes(1);
+  expect(previewRecipeVersion).toHaveBeenCalledTimes(2);
+});
+
+test("a failed individual preview removes its obsolete advice without dropping other recipes", async () => {
+  render(<App />);
+  const button = await screen.findByRole("button", { name: "Cook from pantry" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.press(button);
+  const preview = await screen.findByRole("button", { name: "Preview Pantry bowl" });
+  await waitFor(() => expect(preview).toBeEnabled());
+  fireEvent.press(preview);
+  const selected = await screen.findByRole("button", { name: "Previewing Pantry bowl" });
+  await waitFor(() => expect(selected).toBeEnabled());
+  jest.mocked(previewRecipeVersion).mockRejectedValueOnce(new Error("offline"));
+  fireEvent.press(selected);
+  expect(await screen.findByText(/Preview unavailable for Pantry bowl/)).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Previewing Pantry bowl" })).toBeNull();
+  expect(screen.UNSAFE_getByType(CookScreen).props.recipeSuggestions).toHaveLength(1);
+});
+
+test("refresh rechecks a scaled batch with its actual ingredient amounts", async () => {
+  render(<App />);
+  const button = await screen.findByRole("button", { name: "Cook from pantry" });
+  await waitFor(() => expect(button).toBeEnabled());
+  fireEvent.press(button);
+  await waitFor(() => expect(previewRecipeVersion).toHaveBeenCalledTimes(2));
+  fireEvent.press(screen.getByRole("button", { name: "Preview Pantry bowl" }));
+  fireEvent.changeText(await screen.findByLabelText("Servings to cook"), "2");
+  const amount = "Actual amount used for Whole milk (ingredient-1)";
+  fireEvent.changeText(screen.getByLabelText(amount), "1.5");
+  fireEvent.press(screen.getByRole("button", { name: "Update recipe preview" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook Pantry bowl" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Refresh dishes" }));
+  await waitFor(() => expect(previewRecipeVersion).toHaveBeenCalledTimes(7));
+  expect(previewRecipeVersion).toHaveBeenLastCalledWith("recipe-app", 1, 2, [{
+    ingredientPath: ["ingredient-1"], quantity: { value: 1.5, unit: "piece" },
+  }]);
+  expect(screen.getByLabelText("Servings to cook").props.value).toBe("2");
+  expect(screen.getByLabelText(amount).props.value).toBe("1.5");
+});
+
+test("leaving Cook stops scheduling previews beyond the active requests", async () => {
+  const preview = jest.mocked(previewRecipeVersion);
+  const original = preview.getMockImplementation()!;
+  const recipes = Array.from({ length: 10 }, (_, i) => ({
+    id: "dish-" + i, name: "Dish " + i, version: 1, servings: 1,
+  }));
+  jest.mocked(fetchRecipes).mockResolvedValueOnce(recipes);
+  let release!: () => void;
+  const paused = new Promise<void>(resolve => { release = resolve; });
+  preview.mockImplementation(async (...args) => { await paused; return original(...args); });
+  render(<App />);
+  const open = await screen.findByRole("button", { name: "Cook from pantry" });
+  await waitFor(() => expect(open).toBeEnabled());
+  fireEvent.press(open);
+  await waitFor(() => expect(preview).toHaveBeenCalledTimes(4));
+  fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
+  await act(async () => { release(); await paused; });
+  expect(preview).toHaveBeenCalledTimes(4);
+  expect(screen.getByRole("header", { name: "Kitchen" })).toBeTruthy();
+});
+
+test("a slow preview does not hold a usable recipe or replace a selection", async () => {
+  const preview = jest.mocked(previewRecipeVersion);
+  let reject!: (error: Error) => void;
+  preview.mockReturnValueOnce(new Promise((_, fail) => { reject = fail; }));
+  render(<App />);
+  const open = await screen.findByRole("button", { name: "Cook from pantry" });
+  await waitFor(() => expect(open).toBeEnabled());
+  fireEvent.press(open);
+  const ready = await screen.findByRole("button", { name: "Preview Pantry bowl" });
+  expect(ready).toBeEnabled();
+  expect(screen.queryByText(/Preview unavailable/)).toBeNull();
+  expect(screen.getByText(/Checking saved recipes/)).toBeTruthy();
+  fireEvent.press(ready);
+  await screen.findByRole("button", { name: "Previewing Pantry bowl" });
+  await act(async () => { reject(new Error("delayed failure")); });
+  expect(await screen.findByText(/Preview unavailable for Pantry recipe/)).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Previewing Pantry bowl" })).toBeEnabled();
+  expect(preview).toHaveBeenCalledTimes(3);
+});
+
+test("Cook keeps successful suggestions and unsaved edits through failed, stale and empty refreshes", async () => {
+  const preview = jest.mocked(previewRecipeVersion);
+  const original = preview.getMockImplementation()!;
+  preview.mockRejectedValueOnce(new Error("first unavailable"));
+  render(<App />);
+  await waitFor(() => expect(screen.getByRole("button", { name: "Cook from pantry" })).toBeEnabled());
+  fireEvent.press(screen.getByRole("button", { name: "Cook from pantry" }));
+  const cook = () => screen.UNSAFE_getByType(CookScreen).props;
+  const refresh = () => fireEvent.press(screen.getByRole("button", { name: "Refresh dishes" }));
+  await waitFor(() => expect(cook().failedRecipeIds).toEqual(["mobile:Pantry recipe"]));
+  expect(cook().recipeSuggestions).toMatchObject([{ recipe: { id: "recipe-app" } }]);
+  fireEvent.changeText(screen.getByLabelText("Recipe name"), "Unfinished soup");
+
+  let release!: () => void;
+  const delay = new Promise<void>((resolve) => { release = resolve; });
+  preview.mockImplementationOnce(async (...args) => { await delay; return original(...args); });
+  refresh();
+  await waitFor(() => expect(preview).toHaveBeenCalledTimes(4));
+  preview.mockImplementationOnce(original).mockRejectedValueOnce(new Error("second unavailable"));
+  refresh();
+  await waitFor(() => expect(cook().failedRecipeIds).toEqual(["recipe-app"]));
+  await act(async () => { release(); await delay; });
+  expect(cook().recipeSuggestions).toMatchObject([{ recipe: { id: "mobile:Pantry recipe" } }]);
+  expect(cook().failedRecipeIds).toEqual(["recipe-app"]);
+
+  jest.mocked(fetchRecipes).mockResolvedValueOnce([]);
+  refresh();
+  await waitFor(() => expect(cook().recipes).toEqual([]));
+  expect(cook().recipeSuggestions).toEqual([]);
+  expect(cook().failedRecipeIds).toEqual([]);
+  expect(screen.getByLabelText("Recipe name").props.value).toBe("Unfinished soup");
+  expect(preview).toHaveBeenCalledTimes(6);
+  expect(fetchRecipes).toHaveBeenCalledTimes(4);
+});
 
 test("Cook edits an existing recipe under a new name while retaining its identity and earlier version", async () => {
   render(<App />);
@@ -1627,6 +1775,107 @@ test("Shopping does not treat an unexplained missing command as a successful ref
   expect(refreshMinimumStockSuggestions).not.toHaveBeenCalled();
 });
 
+test("joining shows the household and member before activating a session", async () => {
+  const previous = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+  process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
+  const preview = { token: "secret-claim", householdName: "Shared home", memberName: "Alex" };
+  jest.mocked(loadMobileSession).mockResolvedValue(null);
+  jest.mocked(previewInvitation).mockResolvedValue(preview);
+  jest.mocked(joinHousehold).mockResolvedValue({ token: preview.token, householdId: "home", memberId: "alex" });
+  try {
+    render(<App />);
+    for (const action of ["Cancel", "Join household"]) {
+      fireEvent.changeText(await screen.findByLabelText("Household session token"), "invite_example");
+      fireEvent.press(screen.getByLabelText("Review invitation"));
+      expect(await screen.findByText("Join Shared home as Alex?")).toBeTruthy();
+      expect(screen.queryByText(preview.token)).toBeNull();
+      expect(joinHousehold).not.toHaveBeenCalled();
+      expect(createMobileHouseholdLifecycle).not.toHaveBeenCalled();
+      fireEvent.press(screen.getByLabelText(action));
+    }
+    expect(await screen.findByText("Kitchen")).toBeTruthy();
+    expect(joinHousehold).toHaveBeenCalledTimes(1);
+    expect(joinHousehold).toHaveBeenCalledWith(preview);
+  } finally {
+    if (previous === undefined) delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+    else process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = previous;
+  }
+});
+
+test("cancelling after a lost join response warns when server cancellation is unconfirmed", async () => {
+  const prior = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+  process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
+  const preview = { token: "pending-claim", householdName: "Shared home", memberName: "Alex" };
+  jest.mocked(loadMobileSession).mockResolvedValueOnce(null);
+  jest.mocked(previewInvitation).mockResolvedValueOnce(preview);
+  jest.mocked(joinHousehold).mockRejectedValueOnce(new Error("Lost response"));
+  jest.mocked(forgetPendingJoin).mockResolvedValueOnce("unconfirmed");
+  try {
+    render(<App />);
+    fireEvent.changeText(await screen.findByLabelText("Household session token"), "invite_example");
+    fireEvent.press(screen.getByLabelText("Review invitation"));
+    fireEvent.press(await screen.findByLabelText("Join household"));
+    expect(await screen.findByText("Lost response")).toBeTruthy();
+    expect(screen.getByText(/Cancel asks the server/)).toBeTruthy();
+    fireEvent.press(screen.getByLabelText("Cancel"));
+    expect(await screen.findByText(/server may still have an active session/)).toBeTruthy();
+    expect(forgetPendingJoin).toHaveBeenCalledWith(preview);
+    expect(screen.getByLabelText("Household session token")).toHaveProp("value", "");
+    expect(createMobileHouseholdLifecycle).not.toHaveBeenCalled();
+  } finally {
+    if (prior === undefined) delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+    else process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = prior;
+  }
+});
+
+test("voluntary departure rechecks the durable queue before clearing the signed-in household", async () => {
+  const prior = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+  process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
+  const session = { token: "member-token", householdId: "home", memberId: "member:sam" };
+  jest.mocked(loadMobileSession).mockResolvedValue(session);
+  jest.mocked(fetchHouseholdMembers).mockResolvedValue([{ memberId: session.memberId, displayName: "Sam", canLeave: true }]);
+  jest.mocked(useMobileReceiptState).mockReturnValue({ ...jest.mocked(useMobileReceiptState)(), session: null, draft: null });
+  jest.mocked(unresolvedOutbox).mockResolvedValue([{
+    operation_id: "pending-use", kind: "consume", state: "pending", attempts: 0,
+    payload_json: "{}", payload_hash: "test", event_at: "2026-01-01T00:00:00Z",
+    last_error: null, next_retry_at: null,
+  }]);
+  try {
+    render(<App />);
+    fireEvent.press(await screen.findByRole("button", { name: "Household" }));
+    fireEvent.press(await screen.findByLabelText("Show members"));
+    async function expectBlocked() {
+      fireEvent.press(await screen.findByLabelText("Leave household"));
+      fireEvent.press(screen.getByLabelText("Confirm leaving"));
+      expect(await screen.findByText(/resolve queued changes/)).toBeTruthy();
+      expect(endHouseholdMembership).not.toHaveBeenCalled();
+      expect(clearMobileSession).not.toHaveBeenCalled();
+    }
+    await expectBlocked();
+    jest.mocked(unresolvedOutbox).mockResolvedValue([]);
+    // Persisted work may not yet be reflected in the rendered screen.
+    jest.mocked(activeReceiptSession).mockResolvedValueOnce(receiptSession);
+    await expectBlocked();
+    const attempt = { fileUri: "file:///documents/archive.json", sizeBytes: 512, sha256: "a".repeat(64), sessionId: null };
+    jest.mocked(readHouseholdTransferImportAttempt).mockResolvedValueOnce(attempt);
+    await expectBlocked();
+    jest.mocked(readHouseholdTransferExportAttempt).mockResolvedValueOnce(attempt);
+    await expectBlocked();
+    const access = { householdId: session.householdId, memberId: session.memberId };
+    expect(activeReceiptSession).toHaveBeenCalledWith(expect.anything(), access);
+    expect(readHouseholdTransferImportAttempt).toHaveBeenLastCalledWith(expect.anything(), access);
+    fireEvent.press(screen.getByLabelText("Leave household"));
+    fireEvent.press(screen.getByLabelText("Confirm leaving"));
+    expect(await screen.findByText("Connect household")).toBeTruthy();
+    expect(endHouseholdMembership).toHaveBeenCalledWith(session.memberId);
+    expect(clearMobileSession).toHaveBeenCalledTimes(1);
+    expect(revokeAndClearMobileSession).not.toHaveBeenCalled();
+  } finally {
+    if (prior === undefined) delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+    else process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = prior;
+  }
+});
+
 test("authenticated session bootstrap drains the old household lifecycle before logout completes", async () => {
   const previousAuthenticatedSessions = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
   process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
@@ -1663,6 +1912,18 @@ test("authenticated session bootstrap drains the old household lifecycle before 
       expect.anything(),
     ));
 
+    jest.mocked(fetchHouseholdMembers).mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce([
+      { memberId: session.memberId, displayName: "Sam" },
+      { memberId: "member:second", displayName: "Robin" },
+    ]);
+    fireEvent.press(screen.getByRole("button", { name: "Household" }));
+    fireEvent.press(screen.getByRole("button", { name: "Show members" }));
+    expect(await screen.findByText(/Could not load household members/)).toBeTruthy();
+    fireEvent.press(screen.getByRole("button", { name: "Refresh members" }));
+    expect(await screen.findByText("Sam (you)")).toBeTruthy();
+    expect(screen.getByText("Robin")).toBeTruthy();
+    expect(screen.queryByText(session.token)).toBeNull();
+    fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
     fireEvent.press(screen.getByLabelText("Log out"));
     expect(await screen.findByText("Connect household")).toBeTruthy();
     expect(shutdown).toHaveBeenCalled();
@@ -1676,6 +1937,77 @@ test("authenticated session bootstrap drains the old household lifecycle before 
     } else {
       process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = previousAuthenticatedSessions;
     }
+  }
+});
+
+test.each(["Retry saved session", "Cancel join"])("an interrupted join after restart offers %s without granting access", async action => {
+  const prior = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+  process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
+  const claim = { joining: true as const, token: "p".repeat(43), apiBase: "https://grocehouse.test" };
+  jest.mocked(loadMobileSession).mockResolvedValueOnce(claim);
+  try {
+    render(<App />);
+    const button = await screen.findByLabelText(action);
+    expect(screen.queryByText(claim.token)).toBeNull();
+    expect(screen.queryByLabelText("Household session token")).toBeNull();
+    expect(createMobileHouseholdLifecycle).not.toHaveBeenCalled();
+    if (action === "Retry saved session") {
+      jest.mocked(loadMobileSession).mockResolvedValueOnce({ token: claim.token, householdId: "home", memberId: "alex" });
+      fireEvent.press(button);
+      expect(await screen.findByText("Kitchen")).toBeTruthy();
+      expect(forgetPendingJoin).not.toHaveBeenCalled();
+    } else {
+      jest.mocked(forgetPendingJoin).mockResolvedValueOnce("cleared");
+      fireEvent.press(button);
+      expect(await screen.findByLabelText("Household session token")).toBeTruthy();
+      expect(forgetPendingJoin).toHaveBeenCalledWith(claim);
+      expect(createMobileHouseholdLifecycle).not.toHaveBeenCalled();
+    }
+    expect(joinHousehold).not.toHaveBeenCalled();
+    expect(previewInvitation).not.toHaveBeenCalled();
+  } finally {
+    if (prior === undefined) delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+    else process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = prior;
+  }
+});
+
+test("retrying a saved session after startup failure never resubmits an invitation", async () => {
+  const prior = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+  process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
+  const session = { token: "saved-claim", householdId: "home", memberId: "alex" };
+  jest.mocked(loadMobileSession).mockRejectedValueOnce(new Error("Offline")).mockResolvedValueOnce(session);
+  try {
+    render(<App />);
+    expect(await screen.findByText("Offline")).toBeTruthy();
+    expect(createMobileHouseholdLifecycle).not.toHaveBeenCalled();
+    fireEvent.press(screen.getByLabelText("Retry saved session"));
+    expect(await screen.findByText("Kitchen")).toBeTruthy();
+    expect(loadMobileSession).toHaveBeenCalledTimes(2);
+    expect(joinHousehold).not.toHaveBeenCalled();
+    expect(previewInvitation).not.toHaveBeenCalled();
+    expect(installMobileSession).not.toHaveBeenCalled();
+    expect(clearMobileSession).not.toHaveBeenCalled();
+  } finally {
+    if (prior === undefined) delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+    else process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = prior;
+  }
+});
+
+test("a rejected saved session ends retry without opening the household", async () => {
+  const prior = process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+  process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = "true";
+  jest.mocked(loadMobileSession).mockRejectedValueOnce(new Error("Offline")).mockResolvedValueOnce(null);
+  try {
+    render(<App />);
+    fireEvent.press(await screen.findByLabelText("Retry saved session"));
+    await waitFor(() => expect(loadMobileSession).toHaveBeenCalledTimes(2));
+    expect(await screen.findByLabelText("Household session token")).toBeTruthy();
+    expect(screen.queryByLabelText("Retry saved session")).toBeNull();
+    expect(screen.queryByText("Offline")).toBeNull();
+    expect(createMobileHouseholdLifecycle).not.toHaveBeenCalled();
+  } finally {
+    if (prior === undefined) delete process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS;
+    else process.env.EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS = prior;
   }
 });
 
@@ -1785,7 +2117,8 @@ test("App restores a persisted household transfer attempt and clears it after re
     sessionId: "transfer-resume",
   };
   jest.mocked(readHouseholdTransferImportAttempt).mockResolvedValue(attempt);
-  jest.mocked(importHouseholdTransferArchive).mockImplementation(async (previousAttempt, onAttemptChange) => {
+  jest.mocked(importHouseholdTransferArchive).mockImplementation(async (identity, previousAttempt, onAttemptChange) => {
+    expect(identity).toEqual({ kind: "legacy", access: { householdId: "household:legacy", memberId: "member:legacy" } });
     expect(previousAttempt).toEqual(attempt);
     await onAttemptChange(null);
     return { insertedRecords: 2, existingRecords: 1 };
@@ -1796,7 +2129,7 @@ test("App restores a persisted household transfer attempt and clears it after re
     expect.anything(),
     { householdId: "household:legacy", memberId: "member:legacy" },
   ));
-  fireEvent.press(screen.getByRole("button", { name: "Transfer" }));
+  fireEvent.press(screen.getByRole("button", { name: "Household" }));
   await waitFor(() => expect(screen.getByRole("button", { name: "Resume import" })).toBeTruthy());
   fireEvent.press(screen.getByRole("button", { name: "Resume import" }));
 
@@ -1818,7 +2151,8 @@ test("App persists a new household transfer attempt before offering resume", asy
     sha256: "d".repeat(64),
     sessionId: "transfer-new",
   };
-  jest.mocked(importHouseholdTransferArchive).mockImplementation(async (previousAttempt, onAttemptChange) => {
+  jest.mocked(importHouseholdTransferArchive).mockImplementation(async (identity, previousAttempt, onAttemptChange) => {
+    expect(identity).toEqual({ kind: "legacy", access: { householdId: "household:legacy", memberId: "member:legacy" } });
     expect(previousAttempt).toBeNull();
     await onAttemptChange(attempt);
     return null;
@@ -1826,7 +2160,7 @@ test("App persists a new household transfer attempt before offering resume", asy
 
   render(<App />);
   await waitFor(() => expect(readHouseholdTransferImportAttempt).toHaveBeenCalledTimes(1));
-  fireEvent.press(screen.getByRole("button", { name: "Transfer" }));
+  fireEvent.press(screen.getByRole("button", { name: "Household" }));
   fireEvent.press(screen.getByRole("button", { name: "Import household archive" }));
 
   await waitFor(() => expect(saveHouseholdTransferImportAttempt).toHaveBeenCalledWith(
@@ -1855,14 +2189,15 @@ test("App ignores a stale restored transfer attempt after a newer import attempt
     resolveRestoredAttempt = resolve;
   });
   jest.mocked(readHouseholdTransferImportAttempt).mockReturnValueOnce(restoredAttemptPromise);
-  jest.mocked(importHouseholdTransferArchive).mockImplementation(async (previousAttempt, onAttemptChange) => {
+  jest.mocked(importHouseholdTransferArchive).mockImplementation(async (identity, previousAttempt, onAttemptChange) => {
+    expect(identity).toEqual({ kind: "legacy", access: { householdId: "household:legacy", memberId: "member:legacy" } });
     if (!previousAttempt) await onAttemptChange(newerAttempt);
     return null;
   });
 
   render(<App />);
   await waitFor(() => expect(readHouseholdTransferImportAttempt).toHaveBeenCalledTimes(1));
-  fireEvent.press(screen.getByRole("button", { name: "Transfer" }));
+  fireEvent.press(screen.getByRole("button", { name: "Household" }));
   fireEvent.press(screen.getByRole("button", { name: "Import household archive" }));
   await waitFor(() => expect(saveHouseholdTransferImportAttempt).toHaveBeenCalledWith(
     expect.anything(),
@@ -1877,7 +2212,7 @@ test("App ignores a stale restored transfer attempt after a newer import attempt
   fireEvent.press(screen.getByRole("button", { name: "Resume import" }));
 
   await waitFor(() => expect(importHouseholdTransferArchive).toHaveBeenCalledTimes(2));
-  expect(jest.mocked(importHouseholdTransferArchive).mock.calls[1]?.[0]).toEqual(newerAttempt);
+  expect(jest.mocked(importHouseholdTransferArchive).mock.calls[1]?.[1]).toEqual(newerAttempt);
 });
 
 test("a committed cook invalidates the old preview even when optional preview refresh fails", async () => {

@@ -5,8 +5,8 @@ import { fileURLToPath } from "node:url";
 
 import {
   createImportReader, createTransferMetadata, describeImport, descriptor, expectedChunkSize,
-  HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES, HOUSEHOLD_TRANSFER_SESSION_TTL_MS,
-  HouseholdTransferArchiveTooLargeError, HouseholdTransferSessionConflictError,
+  assertTransferSizeLimit, HOUSEHOLD_TRANSFER_SESSION_TTL_MS,
+  HouseholdTransferSessionConflictError,
   HouseholdTransferSessionNotFoundError, HouseholdTransferSessionValidationError,
   parseMetadata, SESSION_ID_PATTERN, sha256, validateArchiveIdentity, validateSessionId,
   type HouseholdTransferDirection, type HouseholdTransferImportStatus,
@@ -93,19 +93,31 @@ export function createLocalHouseholdTransferStore(
     direction: HouseholdTransferDirection,
     householdId: string,
     writeContents: (path: string) => Promise<{ sizeBytes: number; sha256: string }>,
+    signal?: AbortSignal,
   ): Promise<HouseholdTransferSessionMetadata> {
+    signal?.throwIfAborted();
     await cleanupExpiredSessions();
+    signal?.throwIfAborted();
     const sessionId = randomUUID();
     const temporaryPath = join(root, `.creating-${sessionId}-${randomUUID()}`);
     await mkdir(temporaryPath, { recursive: false, mode: 0o700 });
+    let published = false;
     try {
       const { sizeBytes, sha256: digest } = await writeContents(temporaryPath);
+      signal?.throwIfAborted();
       const metadata = createTransferMetadata(sessionId, direction, householdId, sizeBytes, digest, now(), ttlMs);
       await writeFile(join(temporaryPath, "session.json"), JSON.stringify(metadata), { flag: "wx", mode: 0o600 });
+      signal?.throwIfAborted();
       await rename(temporaryPath, sessionPath(sessionId));
+      published = true;
+      signal?.throwIfAborted();
       return metadata;
     } catch (error) {
-      await rm(temporaryPath, { recursive: true, force: true });
+      try {
+        await rm(published ? sessionPath(sessionId) : temporaryPath, { recursive: true, force: true });
+      } catch (cleanupError) {
+        throw new AggregateError([error, cleanupError], "Household transfer session creation and cleanup failed");
+      }
       throw error;
     }
   }
@@ -131,32 +143,49 @@ export function createLocalHouseholdTransferStore(
   async function openImport(householdId: string, sessionId: string) {
     const metadata = await loadSession(householdId, sessionId, "import");
     const status = await importStatusFor(metadata);
-    return createImportReader(metadata, status, (index) => readFile(importChunkPath(sessionId, index)));
+    return createImportReader(metadata, status, (index, signal) => signal
+      ? readFile(importChunkPath(sessionId, index), { signal })
+      : readFile(importChunkPath(sessionId, index)));
   }
 
   const store: HouseholdTransferStore = {
-    async createExport(householdId, archive) {
+    async createExport(householdId, archive, signal) {
+      signal?.throwIfAborted();
       const metadata = await createSession("export", householdId, async (path) => {
+        signal?.throwIfAborted();
         const file = await open(join(path, "archive.json"), "wx", 0o600);
         const hash = createHash("sha256");
         let sizeBytes = 0;
+        let writeFailed = false;
+        let writeFailure: unknown;
         try {
           for await (const buffer of Buffer.isBuffer(archive) ? [archive] : archive) {
+            signal?.throwIfAborted();
             sizeBytes += buffer.length;
-            if (sizeBytes > HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES) {
-              throw new HouseholdTransferArchiveTooLargeError(
-                `Transfer archive exceeds the ${HOUSEHOLD_TRANSFER_MAX_ARCHIVE_BYTES} byte staging limit`,
-              );
-            }
+            assertTransferSizeLimit(sizeBytes);
             await file.writeFile(buffer);
+            signal?.throwIfAborted();
             hash.update(buffer);
           }
+          signal?.throwIfAborted();
           await file.sync();
+          signal?.throwIfAborted();
+        } catch (error) {
+          writeFailed = true;
+          writeFailure = error;
+          throw error;
         } finally {
-          await file.close();
+          try {
+            await file.close();
+          } catch (closeError) {
+            if (writeFailed) {
+              throw new AggregateError([writeFailure, closeError], "Household transfer archive write and close failed");
+            }
+            throw closeError;
+          }
         }
         return { sizeBytes, sha256: hash.digest("hex") };
-      });
+      }, signal);
       return descriptor(metadata);
     },
 

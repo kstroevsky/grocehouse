@@ -204,3 +204,33 @@ test("quantity corrections distinguish counted packages and measured totals at e
   assert.equal(updateDraftLineQuantityRequestSchema.safeParse({ ...valid[0], operationId, reviewRevision: -1 }).success, false);
   assert.ok(updateDraftLineRequestSchema.safeParse({ paidMinor: 129 }).success);
 });
+
+test("combined verification only accepts one piece with an explicit positive price and no package evidence", () => {
+  const valid = { acquisitionQuantity: { value: 1, unit: "piece" }, packageQuantity: null, verifiedPaidMinor: 120 };
+  const command = { ...valid, draftId: "draft", lineId: "line", reviewRevision: 3 };
+  assert.deepEqual(receiptLineQuantityCommandSchema.parse(command), command);
+  for (const invalid of [
+    { verifiedPaidMinor: 0 }, { verifiedPaidMinor: 1.5 },
+    { acquisitionQuantity: { value: 2, unit: "piece" } },
+    { acquisitionQuantity: { value: 1, unit: "kg" } },
+    { packageQuantity: { value: 500, unit: "ml" } },
+  ]) {
+    assert.equal(receiptLineQuantityCorrectionSchema.safeParse({ ...valid, ...invalid }).success, false);
+    assert.equal(receiptLineQuantityCommandSchema.safeParse({ ...command, ...invalid }).success, false);
+    assert.equal(updateDraftLineQuantityRequestSchema.safeParse({
+      ...valid, ...invalid, operationId: "review-single", reviewRevision: 3,
+    }).success, false);
+  }
+});
+
+test("receipt review accepts an optional price box and preserves legacy label-only regions", () => {
+  const label = { page: 0, x: 0.1, y: 0.2, width: 0.3, height: 0.02 };
+  const price = { page: 0, x: 0.7, y: 0.18, width: 0.1, height: 0.02 };
+  const line = receiptDraft.lines[0]!;
+  for (const sourceRegion of [label, { ...label, price }]) {
+    assert.deepEqual(receiptLineCandidateSchema.parse({ ...line, sourceRegion }).sourceRegion, sourceRegion);
+  }
+  assert.equal(receiptLineCandidateSchema.safeParse({
+    ...line, sourceRegion: { ...label, price: { ...price, width: -1 } },
+  }).success, false);
+});
