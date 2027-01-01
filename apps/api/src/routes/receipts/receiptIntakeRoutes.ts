@@ -93,6 +93,59 @@ async function receiptIntakeResponse(
   return { intake: queued };
 }
 
+async function readReceiptFiles(request: FastifyRequest, apiError: ApiError, native: boolean) {
+  const digest = request.headers["x-receipt-original-sha256"];
+  if (digest !== undefined && (typeof digest !== "string" || !/^[a-f0-9]{64}$/.test(digest))) {
+    throw apiError(400, "Invalid receipt original digest");
+  }
+  const limit = 25 * 1024 * 1024;
+  let metadata: unknown;
+  let original: { buffer: Buffer; sha256: string } | undefined;
+  let image: { buffer: Buffer; filename: string; mimetype: string } | undefined;
+  const files = digest ? 2 : 1;
+  for await (const part of request.parts({
+    limits: { fields: native ? 1 : 0, files, parts: files + Number(native), fieldSize: 256 * 1024, fileSize: limit },
+  })) {
+    if (part.type === "field") {
+      if (!native || part.fieldname !== "metadata" || metadata !== undefined || typeof part.value !== "string") {
+        throw apiError(400, "Exactly one JSON metadata field is required");
+      }
+      if (part.valueTruncated || Buffer.byteLength(part.value, "utf8") > 256 * 1024 || !part.value.length) {
+        throw apiError(413, "Native receipt metadata exceeds size limit");
+      }
+      try {
+        metadata = JSON.parse(part.value);
+      } catch {
+        throw apiError(400, "Native receipt metadata must be valid JSON");
+      }
+      continue;
+    }
+    if (native && metadata === undefined) throw apiError(400, "Receipt image must follow the metadata field");
+    // Original first so a legacy single-file server cannot silently keep only the derivative.
+    if (digest && !original) {
+      if (part.fieldname !== "original" || part.mimetype !== "image/heic") throw apiError(415, "Expected HEIC original first");
+      const buffer = await part.toBuffer();
+      if (part.file.truncated) throw apiError(413, "Receipt original is too large");
+      original = { buffer, sha256: digest };
+      continue;
+    }
+    if (image || ((native || digest) && part.fieldname !== "file")) throw apiError(400, "Expected one receipt image");
+    const remaining = limit - (original?.buffer.length ?? 0);
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of part.file) {
+      size += chunk.length;
+      if (size <= remaining) chunks.push(chunk);
+    }
+    if (part.file.truncated || size > remaining) {
+      throw apiError(413, "Receipt files exceed the combined 25 MiB limit");
+    }
+    image = { buffer: Buffer.concat(chunks, size), filename: part.filename, mimetype: part.mimetype };
+  }
+  if (!image?.buffer.length) throw apiError(400, "A receipt image is required");
+  return { metadata, original, image };
+}
+
 export function registerReceiptIntakeRoutes(
   app: FastifyInstance,
   {
@@ -110,10 +163,8 @@ export function registerReceiptIntakeRoutes(
     if (!intakeId || intakeId.length < 8 || intakeId.length > 200) {
       throw apiError(400, "A stable intakeId is required");
     }
-    const upload = await request.file();
-    if (!upload) throw apiError(400, "A receipt image is required");
-    const buffer = await upload.toBuffer();
-    if (buffer.length === 0) throw apiError(400, "Receipt image is empty");
+    const { image: upload, original } = await readReceiptFiles(request, apiError, false);
+    const buffer = upload.buffer;
     const imageValidation = validateReceiptImageUpload(upload.mimetype, buffer);
     if (imageValidation === "unsupported_type") {
       throw apiError(415, "Receipt upload must be a PNG or JPEG image");
@@ -125,6 +176,7 @@ export function registerReceiptIntakeRoutes(
     await receiptExtraction.acceptImageIntake(access, {
       intakeId,
       originalName: upload.filename,
+      original,
       contentType: upload.mimetype,
       buffer,
     });
@@ -135,35 +187,7 @@ export function registerReceiptIntakeRoutes(
     const access = accessFor(request);
     const nativeSubmit = receiptExtraction.acceptNativeObservations;
     if (!nativeSubmit) throw apiError(503, "Native receipt submission is unavailable");
-    let metadata: unknown;
-    let image: { buffer: Buffer; filename: string; mimetype: string } | undefined;
-    // Exactly one bounded JSON metadata field, followed by one image. Ordering
-    // allows rejection before buffering unexpected file or duplicate evidence.
-    for await (const part of request.parts({
-      limits: { fields: 1, files: 1, parts: 2, fieldSize: 256 * 1024, fileSize: 25 * 1024 * 1024 },
-    })) {
-      if (part.type === "field") {
-        if (part.fieldname !== "metadata" || metadata !== undefined || typeof part.value !== "string") {
-          throw apiError(400, "Exactly one JSON metadata field is required");
-        }
-        if (part.valueTruncated || Buffer.byteLength(part.value, "utf8") > 256 * 1024 || part.value.length === 0) {
-          throw apiError(413, "Native receipt metadata exceeds size limit");
-        }
-        try {
-          metadata = JSON.parse(part.value);
-        } catch {
-          throw apiError(400, "Native receipt metadata must be valid JSON");
-        }
-      } else {
-        if (metadata === undefined || image || part.fieldname !== "file") {
-          throw apiError(400, "Receipt image must follow the metadata field");
-        }
-        const buffer = await part.toBuffer();
-        if (part.file.truncated) throw apiError(413, "Native receipt exceeds image size limit");
-        image = { buffer, filename: part.filename, mimetype: part.mimetype };
-      }
-    }
-    if (!image?.buffer.length || metadata === undefined) throw apiError(400, "Receipt metadata and image are required");
+    const { metadata, image, original } = await readReceiptFiles(request, apiError, true);
     const parsed = androidReceiptObservationSubmissionSchema.safeParse(metadata);
     if (!parsed.success) throw apiError(400, parsed.error.issues[0]?.message ?? "Invalid native receipt metadata");
     const imageValidation = validateReceiptImageUpload(image.mimetype, image.buffer);
@@ -176,6 +200,7 @@ export function registerReceiptIntakeRoutes(
     return { draft: await nativeSubmit(access, {
       intakeId: parsed.data.intakeId,
       originalName: image.filename,
+      original,
       contentType: image.mimetype,
       buffer: image.buffer,
       submission: parsed.data,

@@ -1501,7 +1501,10 @@ test("failed native receipt recovery replaces its durable evidence atomically", 
         fetchReceiptIntakeStatus: async () => ({
           intakeId: session.id, state: "completed", draftId: "native-draft",
           nativeFingerprint: createHash("sha256").update(JSON.stringify(nativeSubmission)).digest("hex"),
-          source: { originalName: "native.jpg", sha256: nativeSubmission.imageSha256 },
+          source: {
+            originalName: "native.jpg", sha256: nativeSubmission.imageSha256,
+            contentType: nativeSubmission.imageContentType, sizeBytes: nativeSubmission.imageSizeBytes,
+          },
         }),
         fetchDraft: async (id) => ({ id } as ReviewDraft),
         retryAcceptedReceiptIntake: async () => assert.fail("must not retry remote extraction"),

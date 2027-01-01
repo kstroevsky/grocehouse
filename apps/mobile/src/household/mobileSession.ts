@@ -4,7 +4,7 @@ import type { MobileSessionIdentity } from "./requestIdentity";
 
 const SESSION_KEY = "grocehouse.household-session.v1";
 
-type StoredSession = MobileSessionIdentity & { expiresAt?: string; apiBase?: string };
+type StoredSession = MobileSessionIdentity & { apiBase?: string };
 
 function parseStoredSession(value: string): StoredSession | null {
   try {

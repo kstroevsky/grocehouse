@@ -69,6 +69,34 @@ test("purchase pages have a stable ID tie-break, preserve line totals, and isola
     assert.deepEqual((await historyPurchasesPage(db, "purchase-a", "missing-purchase")).purchases, []);
 
     const detail = await historyPurchaseDetail(db, "purchase-a", "purchase-054");
+    // The original fixture source belongs to a different household. Do not follow that link.
+    assert.equal(detail?.receiptEvidence, undefined);
+    await db.exec(`
+      UPDATE receipt_sources SET household_id='purchase-a',kind='image-upload',
+        original_name='private.jpg',media_storage_key='private-key',sha256=repeat('a',64),
+        media_content_type='image/jpeg',media_size_bytes=12345 WHERE id='source-54';
+      UPDATE receipt_drafts SET parser_provider='android-mlkit-latin',parser_version='android-test'
+        WHERE id='draft-54'`);
+    const readEvidence = async () => (await historyPurchaseDetail(db, "purchase-a", "purchase-054"))?.receiptEvidence;
+    assert.deepEqual(await readEvidence(), {
+      method: "android", parserProvider: "android-mlkit-latin", parserVersion: "android-test",
+      upload: { sha256: "a".repeat(64), contentType: "image/jpeg", sizeBytes: 12345 },
+    });
+    await db.exec(`UPDATE receipt_sources SET kind='image-derivative' WHERE id='source-54';
+      INSERT INTO receipt_sources(id,household_id,kind,original_name,sha256,media_content_type,media_size_bytes,created_at)
+      VALUES('original:source-54','purchase-b','heic-original','private.heic',repeat('b',64),'image/heic',15000,now())`);
+    assert.equal((await readEvidence())?.original, undefined);
+    await db.exec("UPDATE receipt_sources SET household_id='purchase-a' WHERE id='original:source-54'");
+    assert.deepEqual((await readEvidence())?.original, { sha256: "b".repeat(64), contentType: "image/heic", sizeBytes: 15000 });
+    await db.exec("UPDATE receipt_drafts SET parser_provider='manual-entry' WHERE id='draft-54'");
+    assert.equal((await readEvidence())?.method, "manual-recovery");
+    await db.exec("UPDATE receipt_sources SET media_size_bytes=NULL WHERE id='source-54'");
+    assert.equal((await readEvidence())?.upload, undefined);
+    await db.exec("UPDATE receipt_sources SET kind='manual-entry', media_size_bytes=12345 WHERE id='source-54'");
+    assert.equal((await readEvidence())?.method, "manual");
+    assert.equal((await readEvidence())?.upload, undefined);
+    await db.exec("UPDATE receipt_sources SET kind='fixture-reference' WHERE id='source-54'");
+    assert.equal(await readEvidence(), undefined);
     assert.deepEqual(detail?.purchase, {
       id: "purchase-054", receiptDraftId: "draft-54", storeName: "Market",
       purchasedAt: "2026-12-01T10:00:00.000Z", printedTotalMinor: 100, currency: "EUR", lineCount: 2,

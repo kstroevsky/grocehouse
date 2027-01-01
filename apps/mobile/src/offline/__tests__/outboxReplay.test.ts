@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createNativeReceiptSubmission, nativeReceiptFingerprint } from "../../receipts/intake/createNativeReceiptSubmission";
 import { ApiRequestError } from "../../api/request";
 import {
   dispatchOutboxOperation,
@@ -191,6 +192,64 @@ test("mobile replay maps printed-total edits to the guarded receipt API", async 
   } finally {
     globalThis.fetch = originalFetch;
   }
+});
+
+test("native replay checks the accepted file identity before loading its review", async () => {
+  const sessionId = "session-native-replay";
+  const submission = createNativeReceiptSubmission({
+    intakeId: sessionId, purchaseDay: "2026-11-22",
+    sourceContentType: "image/png", sourceSizeBytes: 123, sourceSha256: "a".repeat(64),
+    native: {
+      engine: "mlkit-latin-bundled", imageWidth: 800, imageHeight: 600, rotationDegrees: 0,
+      coordinateSystem: "mlkit-image-pixels",
+      lines: [{ id: "l1", text: "SUMME", bounds: { left: 10, top: 10, right: 100, bottom: 60 },
+        corners: null, confidence: 0.9, elements: [] }],
+    },
+  });
+  const source = { originalName: "receipt.png", sha256: submission.imageSha256, sizeBytes: 123, contentType: "image/png" };
+  const intake = { intakeId: sessionId, state: "completed" as const, draftId: "draft-id",
+    nativeFingerprint: nativeReceiptFingerprint(submission), source };
+  let reads = 0;
+  const transport = createMobileReplayTransport({
+    fetchReceiptIntakeStatus: async () => intake,
+    fetchDraft: async () => { reads++; return { id: "draft-id" } as Awaited<ReturnType<typeof import("../../api").fetchDraft>>; },
+    createNativeImageDraft: async () => { throw new Error("unexpected resubmission"); },
+  });
+  const retry = () => transport.createReceiptDraft({
+    sessionId, originalName: source.originalName, uri: "file:///saved.png", nativeSubmission: submission,
+    operationId: "receipt-draft:" + sessionId, attempts: 1, eventAt: "2026-11-22T12:00:00.000Z",
+  });
+  for (const change of [{ sizeBytes: 124 }, { contentType: "image/jpeg" }, { sha256: "b".repeat(64) }]) {
+    intake.source = { ...source, ...change };
+    await assert.rejects(retry(), InvalidOutboxOperationError);
+  }
+  assert.equal(reads, 0);
+  intake.source = source;
+  assert.deepEqual(await retry(), { id: "draft-id" });
+  assert.equal(reads, 1);
+});
+
+test("retry checks both receipt files before reconciling a lost response", async () => {
+  const sessionId = "paired-receipt";
+  const hash = "b".repeat(64);
+  let accepted: string | undefined;
+  let retries = 0;
+  const transport = createMobileReplayTransport({
+    fetchReceiptIntakeStatus: async () => ({ intakeId: sessionId, state: "completed", originalSha256: accepted }),
+    retryAcceptedReceiptIntake: async () => { retries++; return { id: "saved" }; },
+    receiptSourceAvailable: () => false,
+  });
+  const retry = () => transport.createReceiptDraft({
+    sessionId, originalName: "receipt.jpg", uri: `file:///receipt-sources/receipt-pair.heic-${hash}.jpg`,
+    operationId: "receipt-draft:" + sessionId, attempts: 1, eventAt: "2026-11-22T12:00:00.000Z",
+  });
+  await assert.rejects(retry(), InvalidOutboxOperationError);
+  accepted = "a".repeat(64);
+  await assert.rejects(retry(), InvalidOutboxOperationError);
+  assert.equal(retries, 0);
+  accepted = hash;
+  assert.deepEqual(await retry(), { id: "saved" });
+  assert.equal(retries, 1);
 });
 
 test("replayed receipt draft reconciles an accepted intake before preparing historical bytes", async () => {

@@ -608,6 +608,23 @@ function validateReferences(backup: HouseholdBackupV1): void {
   }
 
   const sourceIds = rowIds(tables.receipt_sources, "id", "receipt_sources");
+  const sources = new Map(tables.receipt_sources.map(row => [row.id, row]));
+  for (const source of tables.receipt_sources) {
+    if (source.kind === "image-derivative" && sources.get(`original:${source.id}`)?.kind !== "heic-original") {
+      throw backupError("Receipt derivative is missing its original");
+    }
+    if (source.kind === "heic-original") {
+      const id = String(source.id);
+      const parent = sources.get(id.slice("original:".length));
+      if (!id.startsWith("original:") || parent?.kind !== "image-derivative"
+        || source.media_content_type !== "image/heic" || source.sha256 === parent.sha256) {
+        throw backupError("Receipt original has no valid processing image");
+      }
+    }
+  }
+  for (const row of [...tables.receipt_drafts, ...tables.receipt_intakes]) {
+    if (sources.get(row.source_id)?.kind === "heic-original") throw backupError("Original cannot be used as processing image");
+  }
   const draftIds = rowIds(tables.receipt_drafts, "id", "receipt_drafts");
   const intakeIds = rowIds(tables.receipt_intakes, "id", "receipt_intakes");
   const purchaseIds = rowIds(tables.purchases, "id", "purchases");

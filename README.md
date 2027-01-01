@@ -90,6 +90,20 @@ The API can issue and revoke bounded household sessions and derives the househol
 
 Headerless API requests use fixed legacy IDs only on loopback binds. A non-loopback bind still fails at startup unless `GROCERIES_TRUSTED_NETWORK=true` or `1` is explicitly configured. That trusted-network escape hatch is for bounded pre-beta testing while the API is served over HTTP. Release mobile code requires HTTPS for configured non-loopback endpoints. Android release builds also set `usesCleartextTraffic=false` by default. An isolated release-style QA package can enable local cleartext with `-PgrocehouseAllowCleartextRelease=true` together with a non-empty `-PgrocehouseApplicationIdSuffix=.qa...`. Gradle requires the isolated application ID suffix whenever release cleartext is enabled. Independent shared deployment still needs a deployed HTTPS endpoint plus retained-media and end-to-end workflow evidence.
 
+### Operator-managed household access
+
+Use a migrated database and a trusted operator terminal. Set `DATABASE_URL` to the intended direct database before running these commands. The examples create a new home and two distinct members. Use unique IDs, even when two people share a display name.
+
+```sh
+pnpm --filter @groceries/api household:create -- home-a member-alex Alex "Shared home"
+pnpm --filter @groceries/api household:add-member -- home-a member-sam Sam
+pnpm --filter @groceries/api session:issue -- home-a member-alex 24
+```
+
+Creating a household also enrolls its first member. Duplicate identifiers and missing households fail atomically. Issue a separate token for each device and deliver it privately. The final argument is the lifetime in hours (1–720). On the phone, use **Connect household**, then **Kitchen → Transfer → Show members** to check the roster and current identity.
+
+For a lost device, run `pnpm --filter @groceries/api session:revoke-member -- home-a member-alex` and issue fresh tokens for trusted devices. This invalidates all active bearer sessions for that member in that household. It preserves membership and purchase history. It cannot wipe offline data or invalidate legacy development headers. Use authenticated sessions on shared deployments.
+
 ## Local Worker rehearsal
 
 Run `pnpm worker:rehearse` with Docker running. It builds the Wrangler deployment bundle locally, starts an isolated PostgreSQL 18 container, applies the checked-in migrations and runs the bundle in workerd with temporary R2 storage. It ignores the configured application database. The test creates two household members and an outsider. It exercises authenticated multipart intake, restart and retry, explicit review, concurrent cooking, transfer integrity and session revocation. It also [simulates receipt extraction outages](docs/runbooks/receipt-extraction-queue-recovery.md#local-rehearsal) through both queues and verifies recovery from quarantine. No account or inference provider is required. Run `node scripts/transfer-r2-rehearsal.mjs` for conflicting chunks, corrupted archives and retained-media checks.

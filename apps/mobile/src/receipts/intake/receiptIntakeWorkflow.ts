@@ -1,6 +1,6 @@
 import type { ReceiptLineCandidate } from "@groceries/domain";
 import { ReceiptIntakePendingError, type ReviewDraft, type ReceiptIntakeStatus } from "../../api";
-import { androidReceiptObservationSubmissionSchema, nativeReceiptCommandSchema, readAndroidItemPairs, readAndroidPaymentEvidence, readAndroidReceiptTotal, readAndroidSavings, readKilogramRows } from "@groceries/contracts";
+import { receiptOriginalDigest, androidReceiptObservationSubmissionSchema, nativeReceiptCommandSchema, readAndroidItemPairs, readAndroidPaymentEvidence, readAndroidReceiptTotal, readAndroidSavings, readKilogramRows } from "@groceries/contracts";
 import type { RecoveryCropRegion } from "./recoveryCrop";
 import type { NativeReceiptOcrResult } from "../../../modules/receipt-ocr/src/ReceiptOcr.types";
 import type {
@@ -13,7 +13,7 @@ import type {
 import { canonicalPayloadJson } from "../../offline/outbox";
 import type { ReceiptSessionRow, reconcileReceiptDraftSession } from "../../localDb";
 import { isManualReceiptSource, manualReceiptOperationId, manualReceiptRecoveryOperationId } from "../../localDb/receiptSessionSource";
-import { createNativeReceiptSubmission, nativeReceiptFingerprint, verifiedPurchaseDay } from "./createNativeReceiptSubmission";
+import { createNativeReceiptSubmission, matchesNativeIntake, verifiedPurchaseDay } from "./createNativeReceiptSubmission";
 
 // A marker is a prompt to check the original, never a currency assignment.
 // Product names can contain codes ("BIO PLN") or OCR errors ("$PAR").
@@ -49,8 +49,7 @@ function recoveryEvidence(session: ReceiptSessionRow, image: OutboxRecord, intak
   if (!parsed.success || parsed.data.sessionId !== session.id || parsed.data.uri !== session.source_uri
     || parsed.data.originalName !== session.source_name) return { rows: [] };
   const saved = parsed.data.nativeSubmission;
-  if (saved.imageSha256 !== intake.source?.sha256 || saved.imageSizeBytes !== intake.source.sizeBytes
-    || nativeReceiptFingerprint(saved) !== intake.nativeFingerprint) return { rows: [] };
+  if (!matchesNativeIntake(saved, intake)) return { rows: [] };
   const region = (box: { left: number; top: number; right: number; bottom: number }) => ({
     page: 0, x: box.left / saved.imageWidth, y: box.top / saved.imageHeight,
     width: (box.right - box.left) / saved.imageWidth, height: (box.bottom - box.top) / saved.imageHeight,
@@ -172,11 +171,11 @@ export interface ReceiptIntakeWorkflowRuntime {
   createManualSession(evidence: ManualReceiptEvidence): Promise<ReceiptSessionRow>;
   createSession(source: { uri: string; name: string }): Promise<ReceiptSessionRow>;
   replaceSessionSource(sessionId: string, source: { uri: string; name: string }): Promise<ReceiptSessionRow>;
-  normalizeReceiptImage(source: { uri: string; originalName: string }, preserveSupportedBytes?: boolean): Promise<{ uri: string; originalName: string }>;
+  normalizeReceiptImage: typeof import("./receiptSource").normalizeReceiptImageSource;
   recognizeReceiptImage?(uri: string): Promise<NativeReceiptOcrResult>;
   digestReceiptSource?(uri: string): { sha256: string; sizeBytes: number; contentType: "image/png" | "image/jpeg" };
   releaseNormalizedReceiptImage(uri: string): void;
-  retainReceiptSource(source: { uri: string; name: string }): { uri: string; name: string };
+  retainReceiptSource: typeof import("./receiptSource").retainReceiptSource;
   releaseReceiptSource(uri: string): void;
   retainRecoveryPhotoSource(
     source: { uri: string; originalName: string },
@@ -206,28 +205,33 @@ export interface ReceiptIntakeWorkflowRuntime {
 }
 
 export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntime) {
+  const pairedNotice = "HEIC original and JPEG copy saved together for upload.";
+  const conversionNotice = "Using a converted JPEG. Keep the original file separately.";
   async function normalizedReceiptSource(
     asset: ReceiptImageAsset,
     fallbackName: string,
-  ): Promise<{ uri: string; name: string }> {
+    origin: "picker" | "retained" = "picker",
+  ) {
     const normalized = await runtime.normalizeReceiptImage({
       uri: asset.uri,
       originalName: asset.fileName ?? fallbackName,
-    }, Boolean(runtime.recognizeReceiptImage));
+    }, origin === "retained" || Boolean(runtime.recognizeReceiptImage));
     try {
-      return runtime.retainReceiptSource({ uri: normalized.uri, name: normalized.originalName });
+      const retained = runtime.retainReceiptSource({ uri: normalized.uri, name: normalized.originalName,
+        ...(normalized.original ? { original: normalized.original } : {}) });
+      return { retained, converted: normalized.uri !== asset.uri, paired: Boolean(normalized.original) };
     } finally {
       if (normalized.uri !== asset.uri) runtime.releaseNormalizedReceiptImage(normalized.uri);
     }
   }
 
-  async function startReceiptSession(asset: ReceiptImageAsset): Promise<void> {
+  async function startReceiptSession(asset: ReceiptImageAsset, origin: "picker" | "retained" = "picker"): Promise<void> {
     const session = runtime.currentSession();
     if (session && isManualReceiptSource(session.source_uri)) {
       throw new Error("Finish the active manual purchase first.");
     }
     if (session?.pending_manual_recovery) throw new Error("Finish the queued manual recovery first.");
-    const retained = await normalizedReceiptSource(asset, `receipt-${runtime.now()}.jpg`);
+    const { retained, converted, paired } = await normalizedReceiptSource(asset, `receipt-${runtime.now()}.jpg`, origin);
     const previous = runtime.beginSessionTransition();
     let next: ReceiptSessionRow;
     try {
@@ -239,6 +243,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     }
     runtime.activateSession(next);
     await runtime.refreshLocal();
+    if (converted && runtime.activeSessionId() === next.id) runtime.setMessage(paired ? pairedNotice : conversionNotice);
   }
 
   async function recoverMissingDraft(session: ReceiptSessionRow): Promise<void> {
@@ -250,7 +255,8 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     }
 
     if (runtime.receiptSourceAvailable(session.source_uri)) {
-      await startReceiptSession({ uri: session.source_uri, fileName: session.source_name });
+      // This image has already passed through intake. Avoid a second lossy conversion.
+      await startReceiptSession({ uri: session.source_uri, fileName: session.source_name }, "retained");
       runtime.setMessage("The server no longer has this receipt review. A new session is ready from the saved image. Analyze it again and re-enter any corrections.");
       return;
     }
@@ -274,7 +280,7 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     const session = runtime.currentSession();
     if (!session || isManualReceiptSource(session.source_uri)) return;
     if (session?.pending_manual_recovery) throw new Error("Finish the queued manual recovery first.");
-    const retained = await normalizedReceiptSource(asset, `receipt-${runtime.now()}.jpg`);
+    const { retained, converted, paired } = await normalizedReceiptSource(asset, `receipt-${runtime.now()}.jpg`);
     let next: ReceiptSessionRow;
     try {
       next = await runtime.replaceSessionSource(session.id, retained);
@@ -285,7 +291,9 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     if (runtime.activeSessionId() === session.id) runtime.setActiveSession(next);
     runtime.releaseReceiptSource(session.source_uri);
     await runtime.refreshLocal();
-    runtime.setMessage("Receipt image restored");
+    if (runtime.activeSessionId() === next.id) {
+      runtime.setMessage(paired ? pairedNotice : converted ? `Receipt image restored. ${conversionNotice}` : "Receipt image restored");
+    }
   }
 
   async function recoveryUploadForAsset(asset: ReceiptImageAsset, draftId: string): Promise<PendingRecoveryUpload> {
@@ -423,6 +431,9 @@ export function createReceiptIntakeWorkflow(runtime: ReceiptIntakeWorkflowRuntim
     const intake = await runtime.fetchIntakeStatus(session.id);
     if (intake.intakeId !== session.id || (intake.state !== "failed" && !(intake.state === "completed" && intake.draftId))) {
       throw new Error("Manual recovery is available only after the server reports failed receipt analysis.");
+    }
+    if (intake.originalSha256 !== receiptOriginalDigest(session.source_uri)) {
+      throw new Error("The HEIC original differs from the accepted receipt.");
     }
     const operationId = `receipt-draft:${session.id}`;
     const image = await runtime.outboxOperation(operationId);

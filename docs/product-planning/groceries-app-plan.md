@@ -145,6 +145,12 @@ The [transaction pool rehearsal](roadmap-audit-2026-12-27.md#transaction-pooling
 
 The independent pilot remains open. The [Worker configuration](../../apps/api/wrangler.jsonc) still has a placeholder Hyperdrive ID. Verify a real binding with query caching disabled, the intended compatibility date, both R2 buckets and the queue chain on the authorized HTTPS deployment. Then measure accumulated-history transfer capacity and memory and complete household acceptance. The [local rehearsal](../../README.md#local-worker-rehearsal) does not establish those results.
 
+### Receipt evidence and operator access
+
+Purchase and price history show the intake method and available upload identity. Image selection reports JPEG conversion. For recognized HEIC files, **Keep both** preserves the original and a JPEG processing copy. Synthetic tests cover offline transfer, replay and restoration into a separate database. Real HEIC selection, conversion, metadata consent and cross-device restore still require phone checks. Other converted formats remain derivative-only. See [API and sync](../API_AND_SYNC.md).
+
+The [operator workflow](../../README.md#operator-managed-household-access) creates a household with its first member, enrolls additional members and revokes a member’s active sessions within that household. The app shows membership and available session expiry. Self-service invitations, leaving a household and administration roles remain product decisions. Revocation does not erase offline data.
+
 ### Technical research and decision records
 
 For each topic, inspect current code first, reuse the analyzed apps as evidence, then consult current official documentation for the relevant versions and services. Record source dates, candidate configuration, reproducible commands, raw results, cost assumptions, selected approach, rejected alternatives and reasons, compatibility/migration effects, and remaining product choices. Use actual household data with appropriate test redaction. A documented provider capability is a hypothesis until the normal app path demonstrates the required behavior. Avoid repeating the broad comparator campaign.

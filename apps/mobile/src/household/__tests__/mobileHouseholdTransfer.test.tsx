@@ -2,9 +2,9 @@ import { createNativeReceiptSubmission } from "../../receipts/intake/createNativ
 import { serializeOutboxPayload } from "../../offline/outbox";
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
-import { matchesAcceptedReceiptSource, normalizeReceiptImageSource } from "../../receipts/intake/receiptSource";
+import { matchesAcceptedReceiptSource, normalizeReceiptImageSource, retainReceiptSource, releaseReceiptSource } from "../../receipts/intake/receiptSource";
 import * as ExpoFileSystem from "expo-file-system";
-import { NativeModules } from "react-native";
+import { Alert, NativeModules } from "react-native";
 import {
   ApiRequestError,
   createHouseholdTransferExport,
@@ -18,6 +18,7 @@ import {
   uploadHouseholdTransferExportInputChunk,
   uploadHouseholdTransferImportChunk,
   type HouseholdTransferPendingMediaDescriptor,
+  type HouseholdTransferPendingState,
 } from "../../api";
 import { createSha256Digest } from "../transferBytes";
 import {
@@ -38,6 +39,11 @@ jest.mock("../transferBytes", () => ({
     hex: jest.fn(() => "a".repeat(64)),
   })),
   sha256Hex: jest.fn(() => "a".repeat(64)),
+}));
+
+jest.mock("../../media/imageSource", () => ({
+  normalizeImageSourceToJpeg: jest.fn(async () => "file:///converted.jpg"),
+  releaseNormalizedImageSource: jest.fn(),
 }));
 
 jest.mock("../../api", () => ({
@@ -1470,4 +1476,122 @@ test.each([
   fileSystem.__files.set(source.uri, bytes);
   await expect(normalizeReceiptImageSource(source, true)).resolves.toEqual(source);
   expect(fileSystem.__files.get(source.uri)).toEqual(bytes);
+});
+
+test("an incomplete private copy is discarded without deleting the user's receipt", () => {
+  const uri = "file:///picked.jpg";
+  const bytes = Uint8Array.from([255, 216, 255, 224, 1, 2, 3]);
+  fileSystem.__files.set(uri, bytes);
+  const copy = jest.spyOn(ExpoFileSystem.File.prototype, "copy").mockImplementationOnce(destination => {
+    fileSystem.__files.set(destination.uri, bytes.slice(0, 4));
+  });
+  try {
+    expect(() => retainReceiptSource({ uri, name: "picked.jpg" })).toThrow("could not be copied completely");
+    expect([...fileSystem.__files.keys()]).toEqual([uri]);
+    expect(fileSystem.__files.get(uri)).toEqual(bytes);
+  } finally {
+    copy.mockRestore();
+  }
+});
+
+test("paired pending receipt exports and restores both files under one operation", async () => {
+  const stagedInput = prepareStagedExport();
+  const original = Buffer.from([1, 2, 3, 4]);
+  const originalHash = createHash("sha256").update(original).digest("hex");
+  const uri = `file:///documents/receipt-sources/receipt-pair.heic-${originalHash}.jpg`;
+  const pendingState = mediaTransferPendingState();
+  pendingState.operations.splice(1);
+  const op = pendingState.operations[0]!;
+  op.payloadJson = JSON.stringify({ ...JSON.parse(op.payloadJson), uri });
+  op.payloadHash = pendingPayloadDigest(op.payloadJson);
+  const jpeg = Buffer.from([7, 8, 9]);
+  const imageHash = createHash("sha256").update(jpeg).digest("hex");
+  fileSystem.__files.set(uri, jpeg);
+  fileSystem.__files.set(uri + ".heic", original);
+  jest.mocked(createSha256Digest)
+    .mockReturnValueOnce({ update: jest.fn(), hex: () => digest })
+    .mockReturnValueOnce({ update: jest.fn(), hex: () => imageHash })
+    .mockReturnValueOnce({ update: jest.fn(), hex: () => originalHash });
+  pickDirectory.mockResolvedValueOnce(new ExpoFileSystem.Directory("file:///exports"));
+  finalizeExportInput.mockResolvedValueOnce({
+    sessionId: "export-pair", direction: "export", sizeBytes: 1, sha256: digest,
+    chunkSizeBytes: 1, chunkCount: 1, expiresAt: "2026-11-27T00:00:00.000Z",
+  });
+  fetchExportChunk.mockResolvedValueOnce({ index: 0, sizeBytes: 1, sha256: digest, bytesBase64: "DA==" });
+  await exportHouseholdTransferArchive([op]);
+  const objects = stagedInput().pendingMedia.objects;
+  expect(objects).toHaveLength(2);
+  expect(objects[1].operationId).toBe("original:" + op.operationId);
+  expect(objects[1].bytesBase64).toBe(original.toString("base64"));
+  const { attempt, pendingMedia } = installPendingMediaArchive(retainedAttempt("pair-import"), objects);
+  fileSystem.__files.delete(uri);
+  fileSystem.__files.delete(uri + ".heic");
+  const restore = jest.fn(async (_state: HouseholdTransferPendingState) => {});
+  for (const descriptors of [pendingMedia.slice(0, 1), pendingMedia]) {
+    fetchImport.mockResolvedValueOnce(importStatus(attempt.sessionId, [], attempt.sizeBytes));
+    finalizeImport.mockResolvedValueOnce({ insertedRecords: 0, existingRecords: 0, pendingState, pendingMedia: descriptors });
+    const run = importHouseholdTransferArchive(attempt, jest.fn(async () => {}), restore);
+    if (descriptors.length === 1) {
+      await expect(run).rejects.toThrow("HEIC original");
+      expect(restore).not.toHaveBeenCalled();
+    } else await run;
+  }
+  const saved = JSON.parse(restore.mock.calls[0]![0].operations[0]!.payloadJson);
+  expect(saved.uri).toContain(`.heic-${originalHash}.jpg`);
+  expect(Array.from(fileSystem.__files.get(saved.uri)!)).toEqual([...jpeg]);
+  expect(Array.from(fileSystem.__files.get(saved.uri + ".heic")!)).toEqual([...original]);
+});
+
+test.each(["Keep both", "JPEG only", "Cancel"])("HEIC retention respects the selection %s", async choice => {
+  const source = { uri: "file:///picked.heic", originalName: "picked.heic" };
+  const bytes = Buffer.alloc(80);
+  bytes.writeUInt32BE(20);
+  bytes.write("ftypheic", 4);
+  fileSystem.__files.set(source.uri, bytes);
+  fileSystem.__files.set("file:///converted.jpg", Uint8Array.from([255, 216, 255, 224]));
+  const prompt = jest.spyOn(Alert, "alert").mockImplementationOnce((_title, _message, buttons) => {
+    buttons!.find(b => b.text === choice)!.onPress!();
+  });
+  try {
+    const selection = normalizeReceiptImageSource(source, true);
+    if (choice === "Cancel") {
+      await expect(selection).rejects.toThrow("cancelled");
+      return;
+    }
+    const normalized = await selection;
+    const saved = retainReceiptSource({ ...normalized, name: normalized.originalName });
+    expect(fileSystem.__files.has(saved.uri + ".heic")).toBe(choice === "Keep both");
+    if (choice === "Keep both") {
+      expect(saved.uri).toContain(createHash("sha256").update(bytes).digest("hex"));
+      expect(Array.from(fileSystem.__files.get(saved.uri + ".heic")!)).toEqual([...bytes]);
+    }
+    releaseReceiptSource(saved.uri);
+    expect(fileSystem.__files.has(saved.uri)).toBe(false);
+    expect(fileSystem.__files.has(saved.uri + ".heic")).toBe(false);
+  } finally {
+    expect(fileSystem.__files.get(source.uri)).toBe(bytes);
+    prompt.mockRestore();
+  }
+});
+
+test("a same-size change after HEIC conversion cannot replace the selected original", async () => {
+  const source = { uri: "file:///picked.heic", originalName: "picked.heic" };
+  const bytes = Buffer.alloc(80);
+  bytes.writeUInt32BE(20);
+  bytes.write("ftypheic", 4);
+  fileSystem.__files.set(source.uri, bytes);
+  fileSystem.__files.set("file:///converted.jpg", Uint8Array.from([255, 216, 255, 224]));
+  const prompt = jest.spyOn(Alert, "alert").mockImplementationOnce((_title, _message, buttons) => {
+    buttons!.find(b => b.text === "Keep both")!.onPress!();
+  });
+  try {
+    const normalized = await normalizeReceiptImageSource(source, false);
+    const changed = Buffer.from(bytes);
+    changed[79] = 1;
+    fileSystem.__files.set(source.uri, changed);
+    expect(() => retainReceiptSource({ ...normalized, name: normalized.originalName })).toThrow(/original changed/);
+    expect([...fileSystem.__files.keys()].sort()).toEqual(["file:///converted.jpg", source.uri]);
+  } finally {
+    prompt.mockRestore();
+  }
 });

@@ -1799,6 +1799,18 @@ test("authenticated session bootstrap drains the old household lifecycle before 
       expect.anything(),
     ));
 
+    jest.mocked(fetchHouseholdMembers).mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce([
+      { memberId: session.memberId, displayName: "Sam" },
+      { memberId: "member:second", displayName: "Robin" },
+    ]);
+    fireEvent.press(screen.getByRole("button", { name: "Transfer" }));
+    fireEvent.press(screen.getByRole("button", { name: "Show members" }));
+    expect(await screen.findByText(/Could not load household members/)).toBeTruthy();
+    fireEvent.press(screen.getByRole("button", { name: "Refresh members" }));
+    expect(await screen.findByText("Sam (you)")).toBeTruthy();
+    expect(screen.getByText("Robin")).toBeTruthy();
+    expect(screen.queryByText(session.token)).toBeNull();
+    fireEvent.press(screen.getByRole("button", { name: "Back to Kitchen" }));
     fireEvent.press(screen.getByLabelText("Log out"));
     expect(await screen.findByText("Connect household")).toBeTruthy();
     expect(shutdown).toHaveBeenCalled();

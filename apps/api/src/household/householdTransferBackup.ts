@@ -1,3 +1,4 @@
+import { receiptOriginalDigest } from "@groceries/contracts";
 import { invalidReviewReferences, reviewSql, reviewStreamRow, reviewTables, validateStocktakeReview, type ReviewTable } from "./stocktakeTransfer.js";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
@@ -553,8 +554,18 @@ export function decodeHouseholdTransferPendingMediaObjects(
 ): HouseholdTransferPendingMediaObject[] {
   if (!Array.isArray(input)) throw transferError("pendingMedia.objects must be an array");
   const expected = new Map<string, HouseholdTransferPendingMediaKind>();
+  const originals = new Map<string, string>();
   for (const operation of pendingState.operations) {
-    if (pendingMediaKind(operation.kind)) expected.set(operation.operationId, operation.kind);
+    if (!pendingMediaKind(operation.kind)) continue;
+    expected.set(operation.operationId, operation.kind);
+    const uri = JSON.parse(operation.payloadJson)?.uri;
+    const digest = typeof uri === "string" && operation.kind !== "receipt_recovery_photo_upload" && receiptOriginalDigest(uri);
+    if (digest) {
+      const key = `original:${operation.operationId}`;
+      if (pendingState.operations.some(o => o.operationId === key)) throw transferError("Duplicate original media identity");
+      originals.set(key, digest);
+      expected.set(key, operation.kind);
+    }
   }
   const seen = new Set<string>();
   const objects = input.map((value, index) => {
@@ -577,7 +588,9 @@ export function decodeHouseholdTransferPendingMediaObjects(
     if (typeof object.sizeBytes !== "number" || !Number.isSafeInteger(object.sizeBytes) || object.sizeBytes <= 0) {
       throw transferError(`${label}.sizeBytes must be a positive safe integer`);
     }
-    if (object.kind === "receipt_native_create") {
+    if (originals.has(object.operationId)) {
+      if (originals.get(object.operationId) !== object.sha256) throw transferError("Pending HEIC original digest mismatch");
+    } else if (object.kind === "receipt_native_create") {
       const operation = pendingState.operations.find((entry) => entry.operationId === object.operationId);
       const submission = operation && JSON.parse(operation.payloadJson).nativeSubmission;
       if (submission?.imageSha256 !== object.sha256 || submission.imageSizeBytes !== object.sizeBytes) {

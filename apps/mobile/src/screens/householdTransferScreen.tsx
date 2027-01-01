@@ -1,9 +1,13 @@
+import { useState } from "react";
+import { fetchHouseholdMembers, type HouseholdMember } from "../api";
 import { StatusBar } from "expo-status-bar";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { Button } from "../ui/appControls";
 import { styles } from "../ui/appStyles";
 
 export function HouseholdTransferScreen(props: {
+  memberId: string;
+  expiresAt?: string;
   busy: boolean;
   message: string | null;
   error: string | null;
@@ -12,6 +16,17 @@ export function HouseholdTransferScreen(props: {
   onImport(): void;
   onBack(): void;
 }) {
+  const [members, setMembers] = useState<HouseholdMember[] | "loading" | "failed" | null>(null);
+  async function loadMembers() {
+    setMembers("loading");
+    try {
+      const result = await fetchHouseholdMembers();
+      setMembers(result.some(member => member.memberId === props.memberId) ? result : "failed");
+    } catch {
+      setMembers("failed");
+    }
+  }
+
   return (
     <View style={styles.screen}>
       <StatusBar style="dark" />
@@ -19,7 +34,7 @@ export function HouseholdTransferScreen(props: {
         <View style={styles.headerRow}>
           <View style={{ flex: 1, minWidth: 0, marginRight: 8 }}>
             <Text accessibilityRole="header" style={styles.title}>Household transfer</Text>
-            <Text style={styles.subtitle}>Move the full household history with retained receipt media</Text>
+            <Text style={styles.subtitle}>Check who shares this household and move its history</Text>
           </View>
           <Pressable
             accessibilityRole="button"
@@ -29,6 +44,17 @@ export function HouseholdTransferScreen(props: {
           >
             <Text style={styles.link}>Kitchen</Text>
           </Pressable>
+        </View>
+
+        <View style={styles.card}>
+          <Text style={styles.sectionTitle}>Household members</Text>
+          {props.expiresAt ? <Text style={styles.note}>Your session expires {new Date(props.expiresAt).toLocaleString()}</Text> : null}
+          {Array.isArray(members) ? members.map(member => (
+            <Text key={member.memberId}>{member.displayName}{member.memberId === props.memberId ? " (you)" : ""}</Text>
+          )) : null}
+          {members === "failed" ? <Text accessibilityRole="alert" style={styles.error}>Could not load household members. Check your connection and try again.</Text> : null}
+          <Button secondary label={members === "loading" ? "Loading members…" : members ? "Refresh members" : "Show members"}
+            onPress={() => void loadMembers()} disabled={props.busy || members === "loading"} />
         </View>
 
         <View style={styles.card}>
