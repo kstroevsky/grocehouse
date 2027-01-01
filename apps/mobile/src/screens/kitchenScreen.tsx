@@ -1,7 +1,7 @@
 import { PrintedLabel, type SavePrintedLabel } from "./printedLabel";
 import { LotReviewControls, type LotReviewActions } from "./lotReviewControls";
 import { useKitchenDay } from "../inventory/useKitchenDay";
-import { isManualReceiptSource } from "../localDb/receiptSessionSource";
+import { MISSING_RECEIPT_SOURCE_URI, isManualReceiptSource } from "../localDb/receiptSessionSource";
 import { useEffect, useState } from "react";
 import { StatusBar } from "expo-status-bar";
 import { dateReview, type StocktakeSession } from "@groceries/domain";
@@ -180,7 +180,13 @@ export function KitchenScreen(props: KitchenScreenProps) {
 
         {props.session ? (
           <View style={styles.noticeCard}>
-            <Text style={styles.strong}>{isManualReceiptSource(props.session.source_uri) ? (props.session.status === "review" ? "Manual purchase ready to review" : "Manual purchase queued") : (props.session.status === "review" ? "Receipt ready to review" : "Receipt image selected")}</Text>
+            <Text style={styles.strong}>
+              {props.session.source_uri === MISSING_RECEIPT_SOURCE_URI
+                ? "Receipt image needed"
+                : isManualReceiptSource(props.session.source_uri)
+                  ? (props.session.status === "review" ? "Manual purchase ready to review" : "Manual purchase queued")
+                  : (props.session.status === "review" ? "Receipt ready to review" : "Receipt image selected")}
+            </Text>
             <Text style={styles.note}>{props.session.source_name}</Text>
             <Button
               label={props.session.status === "review" ? "Resume review" : isManualReceiptSource(props.session.source_uri) ? "Continue manual purchase" : "Continue receipt"}

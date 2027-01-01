@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { StatusBar } from "expo-status-bar";
 import { Image, ScrollView, Text, TextInput, View } from "react-native";
 import type { ManualReceiptEvidence } from "../offline/outbox";
-import { isManualReceiptSource } from "../localDb/receiptSessionSource";
+import { MISSING_RECEIPT_SOURCE_URI, isManualReceiptSource } from "../localDb/receiptSessionSource";
 import type { ManualRecoveryCheck } from "../receipts/intake/receiptIntakeWorkflow";
 import { ManualPurchaseForm } from "../receipts/intake/manualPurchaseForm";
 import type { ReceiptSessionRow } from "../localDb";
@@ -14,6 +14,7 @@ import { previewWithDepositCheck } from "../receipts/intake/previewNativeReceipt
 export function ReceiptIntakeScreen(props: {
   session: ReceiptSessionRow | null;
   sourceAvailable: boolean;
+  originalMissing?: boolean;
   busy: boolean;
   databaseReady: boolean;
   message: string | null;
@@ -118,12 +119,15 @@ export function ReceiptIntakeScreen(props: {
           <>
             {props.sourceAvailable ? (
               <Image source={{ uri: props.session.source_uri }} style={styles.receiptImage} resizeMode="contain" />
-            ) : (
+            ) : null}
+            {!props.sourceAvailable || props.originalMissing ? (
               <>
-                <Text style={styles.warningText}>Receipt image is no longer available on this device.</Text>
+                <Text style={styles.warningText}>{props.sourceAvailable
+                  ? "The HEIC original is missing. Restore the same receipt and choose Keep both before uploading."
+                  : "Receipt image is no longer available on this device."}</Text>
                 <Button label="Restore receipt image" onPress={props.onRestoreSource} disabled={props.busy || !props.databaseReady} />
               </>
-            )}
+            ) : null}
             <Text style={styles.subtitle}>{props.session.source_name}</Text>
             <Text style={styles.note}>Local receipt OCR with explicit review before purchase confirmation</Text>
             {props.requiresPurchaseDate ? (
@@ -184,8 +188,9 @@ export function ReceiptIntakeScreen(props: {
                 ) : null}
               </View>
             ) : null}
-            {props.session.status === "selected" && props.onCheckManualRecovery ? (
-              <Button label="Enter failed receipt manually" secondary disabled={props.busy || !props.databaseReady} onPress={async () => {
+            {props.session.status === "selected" && props.session.source_uri !== MISSING_RECEIPT_SOURCE_URI && props.onCheckManualRecovery ? (
+              <Button label={props.sourceAvailable && !props.originalMissing ? "Enter failed receipt manually" : "Check receipt on server"}
+                secondary disabled={props.busy || !props.databaseReady} onPress={async () => {
                 const generation = localOcrGeneration.current;
                 const checked = await props.onCheckManualRecovery?.();
                 if (sourceIdentity && checked && generation === localOcrGeneration.current) {

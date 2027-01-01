@@ -1,5 +1,6 @@
 // Exercise Wrangler's actual bundle. No cloud account, configured DB or live media.
 import assert from "node:assert/strict";
+import { checkPilot } from "./worker-check.mjs";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
@@ -15,7 +16,8 @@ import { setHouseholdOwner } from "../apps/api/src/household/memberAdmin.ts";
 import { issueInvitation } from "../apps/api/src/household/invitations.ts";
 import { issueHouseholdSession, revokeHouseholdSession } from "../apps/api/src/household/sessionAccess.ts";
 import { edekaReceipt } from "../packages/testing/src/receipts.ts";
-import { pngUploadBytes } from "../apps/api/src/testing/receiptImageFixtures.ts";
+import { jpegUploadBytes, pngUploadBytes } from "../apps/api/src/testing/receiptImageFixtures.ts";
+import { receiptMediaSha256, receiptMediaStorageKey } from "../apps/api/src/receipts/receiptMediaIntegrity.ts";
 import { nativeReceiptBytes, nativeReceiptSubmission } from "../apps/api/src/testing/nativeReceiptFixture.ts";
 
 const api = fileURLToPath(new URL("../apps/api/", import.meta.url));
@@ -70,8 +72,9 @@ try {
     }, ...observers],
     resourcePersistencePath: join(root, "storage"),
   }));
-  async function send(path, { token = first, body, method = body ? "POST" : "GET", status = 200 } = {}) {
+  async function send(path, { token = first, body, method = body ? "POST" : "GET", status = 200, originalSha256 } = {}) {
     const headers = token ? { authorization: "Bearer " + token } : {};
+    if (originalSha256) headers["x-receipt-original-sha256"] = originalSha256;
     if (body && !(body instanceof FormData)) {
       headers["content-type"] = "application/json";
       body = JSON.stringify(body);
@@ -115,6 +118,8 @@ try {
   assert.equal((await send("/ready", { token: null })).status, "ready");
   console.log("PASS liveness during connection failure, private 503 and migration readiness recovery");
   await send("/pantry", { token: null, status: 401 });
+  console.log(await checkPilot("https://localhost", [first, second, outside],
+    (input, init) => runtime.dispatchFetch(input, init)));
   const identities = await Promise.all([first, outside, second].map(token => send("/session", { token })));
   assert.deepEqual(identities.map(item => item.memberId), ["member:legacy", "outside", "second"]);
 
@@ -169,8 +174,30 @@ try {
     return (await send("/receipt-drafts/from-observations", { body })).draft;
   }
   const draft = await upload();
+  // Match Android's Keep both multipart order. These bytes test retention, not image decoding.
+  const heic = Buffer.from("000000146674797068656963000000006d696631000000096d64617401", "hex");
+  const jpeg = jpegUploadBytes("processing-copy");
+  const paired = nativeReceiptSubmission({
+    intakeId: "paired-intake", attemptId: "paired-attempt", imageContentType: "image/jpeg",
+    imageSha256: receiptMediaSha256(jpeg), imageSizeBytes: jpeg.length,
+  });
+  async function uploadPair(bytes, status = 200, submission = paired) {
+    const body = new FormData();
+    body.append("metadata", JSON.stringify(submission));
+    body.append("original", new Blob([bytes], { type: "image/heic" }), "original.heic");
+    body.append("file", new Blob([jpeg], { type: "image/jpeg" }), "receipt.jpg");
+    return send("/receipt-drafts/from-observations", { body, status, originalSha256: receiptMediaSha256(bytes) });
+  }
+  const pair = await uploadPair(heic);
   await runtime.dispose();
   runtime = start();
+  assert.equal((await uploadPair(heic)).draft.id, pair.draft.id);
+  await uploadPair(Buffer.concat([heic, Buffer.from("changed")]), 409);
+  const intakePath = "/receipt-intakes/" + paired.intakeId;
+  await send(intakePath, { token: outside, status: 404 });
+  const { intake } = await send(intakePath, { token: second });
+  assert.equal(intake.originalSha256, receiptMediaSha256(heic));
+  assert.equal(intake.source.sha256, paired.imageSha256);
   assert.equal((await upload()).id, draft.id);
   const path = "/receipt-drafts/" + encodeURIComponent(draft.id);
   const confirm = (review, operationId, status) => send(path + "/confirm", {
@@ -245,21 +272,31 @@ try {
   for (let i = 0; i < transfer.chunkCount; i++) {
     chunks.push(Buffer.from((await send(base + "/chunks/" + i)).chunk.bytesBase64, "base64"));
   }
-  // This fixture contains one tiny synthetic image. Verify its actual bytes and the ledger.
+  // Verify the exact archived bytes for the shared PNG and both parts of the paired receipt.
   const archive = Buffer.concat(chunks);
   assert.equal(archive.length, transfer.sizeBytes);
   assert.equal(createHash("sha256").update(archive).digest("hex"), transfer.sha256);
   const backup = JSON.parse(archive.toString("utf8"));
   assert.equal(backup.formatVersion, 7);
   assert.deepEqual(backup.departedMemberIds, [issued.id]);
-  assert.equal(backup.media.objects.length, 1);
-  assert.deepEqual(Buffer.from(backup.media.objects[0].bytesBase64, "base64"), nativeReceiptBytes);
+  const expectedMedia = [nativeReceiptBytes, heic, jpeg];
+  assert.equal(backup.media.objects.length, expectedMedia.length);
+  for (const bytes of expectedMedia) {
+    const object = backup.media.objects.find(o => o.sha256 === receiptMediaSha256(bytes));
+    assert.ok(object);
+    assert.deepEqual(Buffer.from(object.bytesBase64, "base64"), bytes);
+  }
   assert.equal(backup.tables.purchases.length, 1);
   assert.equal(backup.tables.recipe_preparations.length, 1);
   assert.equal(backup.tables.stock_lot_evidence.length, 1);
   assert.equal(backup.recordCounts.stocktake_photo_proposals, 8192);
   assert.equal(backup.tables.stocktake_found_items[0].overlap_group_id, "group-0");
-  // Remove only the synthetic review in this disposable database and recover it from R2.
+  // Remove the synthetic review and both paired objects so import must restore them.
+  const mediaKey = bytes => receiptMediaStorageKey(receiptMediaSha256(bytes));
+  const beforeImport = await runtime.getR2Bucket("RECEIPT_MEDIA");
+  const pairedKeys = [heic, jpeg].map(mediaKey);
+  await beforeImport.delete(pairedKeys);
+  for (const key of pairedKeys) assert.equal(await beforeImport.head(key), null);
   await db.exec("DELETE FROM stocktake_found_items WHERE session_id='review'; DELETE FROM stocktake_photo_proposals WHERE session_id='review'");
   const staged = await send("/household/transfer/imports", { body: { sizeBytes: archive.length, sha256: transfer.sha256 } });
   const importPath = "/household/transfer/imports/" + staged.transfer.sessionId;
@@ -274,9 +311,45 @@ try {
   }
   const reviewImport = await send(importPath + "/finalize", { method: "POST" });
   assert.equal(reviewImport.result.insertedRecords, 8193);
+  const media = await runtime.getR2Bucket("RECEIPT_MEDIA");
+  for (const bytes of [heic, jpeg]) {
+    const restored = await media.get(mediaKey(bytes));
+    assert.ok(restored);
+    assert.deepEqual(Buffer.from(await restored.arrayBuffer()), bytes);
+  }
+  console.log("PASS paired HEIC and JPEG retry, conflict, household isolation and R2 restore");
   assert.equal((await send(importPath + "/finalize", { method: "POST" })).result.insertedRecords, 0);
   await send("/stocktakes/review-session/found-items", { body: found(1), status: 409 });
   console.log("PASS stocktake review restore and duplicate protection", archive.length, "archive bytes");
+
+  const unresolved = {
+    ...paired, intakeId: "manual-pair", attemptId: "manual-pair-attempt",
+    lines: [...paired.lines, { id: "missing", text: "Unknown", bounds: null, confidence: null, elements: [] }],
+    issues: [{ lineId: "missing", reason: "missing-bounds" }],
+  };
+  await uploadPair(heic, 422, unresolved);
+  const manualPath = "/receipt-intakes/" + unresolved.intakeId;
+  assert.equal((await send(manualPath)).intake.state, "failed");
+  const manualBody = {
+    operationId: "recover-paired-receipt", storeName: "Market",
+    purchasedAt: unresolved.purchasedAt, printedTotalMinor: 199,
+    lines: [{ label: "Apple", quantity: { value: 1, unit: "piece" }, paidMinor: 199 }],
+  };
+  const recover = (token, status = 200) => send(manualPath + "/manual-recovery", { token, status, body: manualBody });
+  await recover(outside, 404);
+  await media.put(mediaKey(jpeg), Buffer.alloc(jpeg.length));
+  await recover(first, 503);
+  assert.equal((await send(manualPath)).intake.state, "failed");
+  await media.put(mediaKey(jpeg), jpeg);
+  const [saved, repeated] = await Promise.all([recover(first), recover(second)]);
+  assert.deepEqual(repeated, saved);
+  assert.equal(saved.draft.parser.provider, "manual-entry");
+  const completed = (await send(manualPath)).intake;
+  assert.equal(completed.draftId, saved.draft.id);
+  assert.equal(completed.originalSha256, receiptMediaSha256(heic));
+  assert.deepEqual(await send("/pantry"), remaining);
+  console.log("PASS manual recovery rejects corrupt media and concurrent retries share one review");
+
   await revokeHouseholdSession(db, second);
   await send("/pantry", { token: second, status: 401 });
   assert.deepEqual(await send("/pantry"), remaining);

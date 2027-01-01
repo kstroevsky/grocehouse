@@ -1447,32 +1447,78 @@ test("failed image recovery atomically replaces its command and survives restart
 });
 
 
+function queuedNativeSubmission(sessionId: string) {
+  return createNativeReceiptSubmission({
+    intakeId: sessionId,
+    purchaseDay: "2026-12-02",
+    sourceSha256: "a".repeat(64),
+    sourceContentType: "image/jpeg",
+    sourceSizeBytes: 123,
+    native: {
+      engine: "mlkit-latin-bundled",
+      imageWidth: 1000,
+      imageHeight: 2000,
+      rotationDegrees: 0,
+      coordinateSystem: "mlkit-image-pixels",
+      lines: [{
+        id: "line-1",
+        text: "SUMME",
+        bounds: { left: 100, top: 1700, right: 400, bottom: 1800 },
+        corners: null,
+        confidence: null,
+        elements: [],
+      }],
+    } satisfies NativeReceiptOcrResult,
+  });
+}
+
+test("restoring native media rebinds only matching bytes and preserves the queued OCR attempt", async () => {
+  const h = await openMigratedDatabase();
+  try {
+    const db = h.database;
+    const suffix = ".heic-" + "c".repeat(64) + ".jpg";
+    const session = await createReceiptSession(db, householdA, {
+      uri: "file:///receipt-sources/receipt-old" + suffix, name: "original.jpg",
+    });
+    const operationId = `receipt-draft:${session.id}`;
+    const nativeSubmission = queuedNativeSubmission(session.id);
+    const payload = { sessionId: session.id, uri: session.source_uri, originalName: session.source_name, nativeSubmission };
+    await enqueueOperation(db, householdA, { operationId, kind: "receipt_native_create", payload });
+    await markOperationSending(db, householdA, operationId);
+    const digest = { sha256: nativeSubmission.imageSha256, sizeBytes: 123, contentType: "image/jpeg" as const };
+    const source = { uri: "file:///receipt-sources/receipt-new" + suffix, name: "renamed.jpg", digest };
+    const restore = (replacement = source) => replaceReceiptSessionSource(db, householdA, session.id, replacement);
+    await assert.rejects(restore(), /being sent/);
+    await markOperationFailed(db, householdA, operationId, "missing media");
+    const before = (await outboxOperation(db, householdA, operationId))!;
+    await assert.rejects(restore({ ...source, uri: "file:///other.jpg" }), /match/);
+    await assert.rejects(restore({ ...source, uri: source.uri.replace("c".repeat(64), "d".repeat(64)) }), /match/);
+    await assert.rejects(replaceReceiptSessionSource(db, householdA, session.id, {
+      ...source, digest: { ...digest, contentType: "image/png" },
+    }), /match/);
+    await assert.rejects(restore({ ...source, digest: { ...digest, sha256: "b".repeat(64) } }), /match/);
+    await assert.rejects(restore({ ...source, digest: { ...digest, sizeBytes: 124 } }), /match/);
+    h.failNextRunContaining("UPDATE receipt_sessions");
+    await assert.rejects(restore(), /Injected SQLite failure/);
+    assert.equal((await activeReceiptSession(db, householdA))?.source_uri, session.source_uri);
+    assert.deepEqual(await outboxOperation(db, householdA, operationId), before);
+
+    const restored = await restore();
+    assert.equal(restored.source_uri, source.uri);
+    assert.equal(restored.source_name, session.source_name);
+    const expected = serializeOutboxPayload({ ...payload, uri: source.uri });
+    assert.deepEqual({ ...await outboxOperation(db, householdA, operationId) }, {
+      ...before, state: "pending", last_error: null, next_retry_at: null,
+      payload_json: expected.payloadJson, payload_hash: expected.payloadHash,
+    });
+  } finally { h.close(); }
+});
+
 test("failed native receipt recovery replaces its durable evidence atomically", async () => {
   const h = await openMigratedDatabase();
   try {
     const session = await createReceiptSession(h.database, householdA, { uri: "file:///native.jpg", name: "native.jpg" });
-    const nativeSubmission = createNativeReceiptSubmission({
-      intakeId: session.id,
-      purchaseDay: "2026-12-02",
-      sourceSha256: "a".repeat(64),
-      sourceContentType: "image/jpeg",
-      sourceSizeBytes: 123,
-      native: {
-        engine: "mlkit-latin-bundled",
-        imageWidth: 1000,
-        imageHeight: 2000,
-        rotationDegrees: 0,
-        coordinateSystem: "mlkit-image-pixels",
-        lines: [{
-          id: "line-1",
-          text: "SUMME",
-          bounds: { left: 100, top: 1700, right: 400, bottom: 1800 },
-          corners: null,
-          confidence: null,
-          elements: [],
-        }],
-      } satisfies NativeReceiptOcrResult,
-    });
+    const nativeSubmission = queuedNativeSubmission(session.id);
     const imageId = `receipt-draft:${session.id}`;
     await enqueueOperation(h.database, householdA, {
       operationId: imageId,
@@ -1534,6 +1580,55 @@ test("failed native receipt recovery replaces its durable evidence atomically", 
     const recovery = await outboxOperation(h.database, householdA, `receipt-manual-recovery:${session.id}`);
     assert.equal(recovery?.kind, "receipt_manual_intake_recover");
     assert.equal((await activeReceiptSession(h.database, householdA))?.pending_manual_recovery, 1);
+    await queueManualReceiptRecovery(h.database, householdA, session.id, manualEvidence, {
+      uri: session.source_uri, name: session.source_name,
+    });
+    const recoveryId = recovery!.operation_id;
+    await dispatchOutboxOperation(recovery!, createMobileReplayTransport({
+      fetchReceiptIntakeStatus: async () => ({
+        intakeId: session.id, state: "failed",
+        nativeFingerprint: createHash("sha256").update(JSON.stringify(nativeSubmission)).digest("hex"),
+        source: { originalName: session.source_name, sha256: nativeSubmission.imageSha256,
+          contentType: nativeSubmission.imageContentType, sizeBytes: nativeSubmission.imageSizeBytes },
+      }),
+      fetchDraft: async id => ({ id } as ReviewDraft),
+      recoverFailedReceiptIntake: async (id, body) => {
+        assert.equal(id, session.id);
+        assert.deepEqual(body, { ...manualEvidence, operationId: recoveryId });
+        return { id: "manual-draft" } as ReviewDraft;
+      },
+    }));
+    const destination = await openMigratedDatabase();
+    try {
+      const [pending] = await snapshotHouseholdTransferPendingOutbox(h.database, householdA);
+      const uri = "file:///restored/recovery.jpg";
+      const rewritten = serializeOutboxPayload({ ...JSON.parse(pending!.payloadJson), uri });
+      await restoreHouseholdTransferPendingOutbox(destination.database, householdA, {
+        content: "mobile_outbox_v1", memberId: householdA.memberId, operations: [{ ...pending!, ...rewritten }],
+      });
+      await markOperationSending(destination.database, householdA, recoveryId);
+      await markOperationFailed(destination.database, householdA, recoveryId, "Invalid manual entry");
+      const replacePayload = async (data: unknown) => {
+        const serialized = serializeOutboxPayload(data);
+        await destination.database.runAsync(
+          "UPDATE outbox_items SET payload_json=?,payload_hash=? WHERE operation_id=?",
+          serialized.payloadJson, serialized.payloadHash, recoveryId,
+        );
+      };
+      const saved = JSON.parse(rewritten.payloadJson);
+      await replacePayload({ ...saved, nativeSubmission: { ...nativeSubmission, intakeId: "another-intake" } });
+      await assert.rejects(discardFailedOperation(destination.database, householdA, recoveryId), /Android receipt evidence/);
+      assert.equal(await outboxOperation(destination.database, householdA, imageId), null);
+      await replacePayload({ ...saved, evidence: {} });
+      await discardFailedOperation(destination.database, householdA, recoveryId);
+      const retry = (await outboxOperation(destination.database, householdA, imageId))!;
+      assert.equal(retry.kind, "receipt_native_create");
+      assert.deepEqual(JSON.parse(retry.payload_json), {
+        sessionId: session.id, originalName: session.source_name, uri, nativeSubmission,
+      });
+      assert.equal(retry.attempts, 1);
+      assert.equal(await outboxOperation(destination.database, householdA, recoveryId), null);
+    } finally { destination.close(); }
   } finally { h.close(); }
 });
 

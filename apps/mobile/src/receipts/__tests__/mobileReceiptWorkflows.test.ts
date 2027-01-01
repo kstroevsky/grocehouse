@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ProductDetail, RecoveryPhoto, ReviewDraft } from "../../api";
 import { ApiRequestError } from "../../api/request";
+import { MISSING_RECEIPT_SOURCE_URI } from "../../localDb/receiptSessionSource";
 import type { OutboxRow, ReceiptSessionRow } from "../../localDb";
 import {
   createMobileReceiptWorkflowsFromBindings,
@@ -221,8 +222,8 @@ test("missing server review with an expired image opens the restore-image intake
   const previous = { ...session("session-original"), status: "review" as const, server_draft_id: "draft:session-original" };
   const next = session("session-recovered");
   const h = bindings(async (source) => {
-    assert.equal(source.uri, previous.source_uri);
-    return next;
+    assert.equal(source.uri, MISSING_RECEIPT_SOURCE_URI);
+    return { ...next, source_uri: source.uri };
   });
   h.state.setActiveSession(previous);
   h.state.receiptSourceAvailable = () => false;

@@ -596,10 +596,11 @@ export function decodeHouseholdTransferPendingMediaObjects(
     }
     if (originals.has(object.operationId)) {
       if (originals.get(object.operationId) !== object.sha256) throw transferError("Pending HEIC original digest mismatch");
-    } else if (object.kind === "receipt_native_create") {
+    } else if (object.kind === "receipt_native_create" || object.kind === "receipt_manual_intake_recover") {
       const operation = pendingState.operations.find((entry) => entry.operationId === object.operationId);
       const submission = operation && JSON.parse(operation.payloadJson).nativeSubmission;
-      if (submission?.imageSha256 !== object.sha256 || submission.imageSizeBytes !== object.sizeBytes) {
+      if ((object.kind === "receipt_native_create" || submission !== undefined)
+        && (submission?.imageSha256 !== object.sha256 || submission.imageSizeBytes !== object.sizeBytes)) {
         throw transferError(`${label} does not match native receipt evidence`);
       }
     }

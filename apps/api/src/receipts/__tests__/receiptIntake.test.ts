@@ -1385,6 +1385,64 @@ test("failed image intake manual recovery preserves the source and failed extrac
 });
 
 
+test("manual recovery streams outside the write transaction and rejects a changed source before saving", async t => {
+  const db = await createTestDatabase();
+  const root = await mkdtemp(join(tmpdir(), "groceries-recovery-stream-"));
+  const app = await createApp(db, root, async () => { throw new Error("unreadable"); });
+  const recovery = Fastify({ logger: false });
+  t.after(async () => {
+    await recovery.close();
+    await app.close();
+    await db.close();
+    await rm(root, { recursive: true, force: true });
+  });
+  const intakeId = "recovery-stream-race";
+  const bytes = pngUploadBytes("retained receipt");
+  assert.equal((await uploadImage(app, intakeId, bytes)).statusCode, 422);
+  const store = createLocalReceiptMediaStore(root);
+  const events: string[] = [];
+  let changeSource = true;
+  registerP1Routes(recovery, {
+    ...db,
+    async transaction(work) {
+      events.push("transaction");
+      if (changeSource) {
+        await db.query("UPDATE receipt_sources SET media_size_bytes=media_size_bytes+1");
+        changeSource = false;
+      }
+      return db.transaction(work);
+    },
+  }, {
+    processingOwner: "recovery-stream",
+    receiptMediaStore: {
+      ...store,
+      async read() { throw new Error("recovery must not buffer the receipt"); },
+      async *readStream(...args) {
+        yield* store.readStream(...args);
+        events.push("verified");
+      },
+    },
+  });
+  const recover = () => recovery.inject({
+    method: "POST", url: `/receipt-intakes/${intakeId}/manual-recovery`,
+    payload: { operationId: "recover-stream-operation", storeName: "Market",
+      purchasedAt: "2026-12-01T10:00:00.000Z", printedTotalMinor: 199,
+      lines: [{ label: "Apple", quantity: { value: 1, unit: "piece" }, paidMinor: 199 }] },
+  });
+  const stale = await recover();
+  assert.equal(stale.statusCode, 409, stale.body);
+  assert.deepEqual(events.splice(0), ["verified", "transaction"]);
+  assert.deepEqual((await db.query("SELECT state FROM receipt_intakes")).rows, [{ state: "failed" }]);
+  assert.equal((await db.query("SELECT id FROM receipt_drafts")).rows.length, 0);
+  assert.equal((await db.query("SELECT id FROM operation_intents")).rows.length, 0);
+  await db.query("UPDATE receipt_sources SET media_size_bytes=$1", [bytes.length]);
+  const saved = await recover();
+  assert.equal(saved.statusCode, 200, saved.body);
+  assert.deepEqual(events.splice(0), ["verified", "transaction"]);
+  assert.deepEqual((await recover()).json(), saved.json());
+  assert.ok(!events.includes("verified"));
+});
+
 test("manual recovery cannot replace a failed intake while another API instance retries extraction", async () => {
   const db = await createTestDatabase();
   const mediaRoot = await mkdtemp(join(tmpdir(), "groceries-recovery-retry-race-"));

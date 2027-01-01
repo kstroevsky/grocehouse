@@ -525,12 +525,8 @@ export async function recoverFailedReceiptIntake(
   const hash = payloadHash({ kind: "receipt_manual_intake_recover", intakeId, evidence: normalizedEvidence });
   const storageId = operationStorageId(access.householdId, operationId);
 
-  return db.transaction(async (tx) => {
-    await lockOperationKey(tx, storageId);
-    const prior = await readExistingOperation(tx, access.householdId, operationId, hash);
-    if (prior) return prior;
-
-    const locked = await tx.query<{
+  async function loadSource(session: DatabaseSession, lock: boolean) {
+    const result = await session.query<{
       id: string;
       draft_id: string;
       source_id: string;
@@ -543,21 +539,45 @@ export async function recoverFailedReceiptIntake(
          FROM receipt_intakes i
          JOIN receipt_sources s ON s.id=i.source_id AND s.household_id=i.household_id
         WHERE i.household_id=$1 AND i.client_intake_id=$2
-        FOR UPDATE OF i`,
+        ${lock ? "FOR UPDATE OF i FOR SHARE OF s" : ""}`,
       [access.householdId, intakeId],
     );
-    const intake = locked.rows[0];
+    return result.rows[0];
+  }
+
+  // Drain the verifying stream before taking any database locks. A completed retry
+  // can return the committed result even if the media store is now unavailable.
+  const source = await loadSource(db, false);
+  let verified = false;
+  if (source?.state === "failed" && source.media_storage_key && Number(source.media_size_bytes) > 0) {
+    try {
+      const expected = Number(source.media_size_bytes);
+      let received = 0;
+      for await (const chunk of mediaStore.readStream(source.media_storage_key, source.sha256, expected)) {
+        received += chunk.length;
+      }
+      verified = received === expected;
+    } catch {
+      // Check for a concurrent committed operation before reporting the media failure.
+    }
+  }
+
+  return db.transaction(async (tx) => {
+    await lockOperationKey(tx, storageId);
+    const prior = await readExistingOperation(tx, access.householdId, operationId, hash);
+    if (prior) return prior;
+
+    const intake = await loadSource(tx, true);
     if (!intake) throw apiError(404, "Receipt intake was not found");
     if (intake.state !== "failed") throw apiError(409, "Only a failed receipt intake can be recovered manually");
     if (!intake.media_storage_key) throw apiError(409, "Receipt intake has no retained source media");
 
-    // A media descriptor alone is not evidence that the accepted image still exists.
-    try {
-      const bytes = await mediaStore.read(intake.media_storage_key, intake.sha256);
-      if (bytes.length !== Number(intake.media_size_bytes)) throw new Error("Receipt media size mismatch");
-    } catch {
-      throw apiError(503, "Retained receipt media is unavailable or failed integrity verification");
+    if (!source || source.state !== "failed" || source.id !== intake.id || source.draft_id !== intake.draft_id
+      || source.source_id !== intake.source_id || source.sha256 !== intake.sha256
+      || source.media_storage_key !== intake.media_storage_key || source.media_size_bytes !== intake.media_size_bytes) {
+      throw apiError(409, "Receipt source changed during manual recovery");
     }
+    if (!verified) throw apiError(503, "Retained receipt media is unavailable or failed integrity verification");
 
     const existing = await tx.query(`SELECT id FROM receipt_drafts WHERE id=$1 AND household_id=$2`,
       [intake.draft_id, access.householdId]);

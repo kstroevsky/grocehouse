@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import { androidReceiptObservationSubmissionSchema } from "./receiptOcr.js";
 import { moneySchema, quantitySchema } from "./common.js";
 
 
@@ -104,6 +105,15 @@ export const createManualReceiptDraftRequestSchema = z.object({
     paidMinor: z.number().int().nonnegative().max(1_000_000),
   }).strict()).min(1).max(100),
 }).strict();
+
+// The original submission travels with pending work only. Manual HTTP requests carry evidence alone.
+export const manualReceiptRecoveryCommandSchema = z.object({
+  sessionId: z.string().min(1),
+  uri: z.string().min(1).refine(uri => uri !== "manual:purchase" && uri !== "receipt:missing"),
+  originalName: z.string().min(1),
+  evidence: createManualReceiptDraftRequestSchema.omit({ operationId: true }),
+  nativeSubmission: androidReceiptObservationSubmissionSchema.optional(),
+}).strict().refine(value => !value.nativeSubmission || value.nativeSubmission.intakeId === value.sessionId);
 
 export type CreateManualReceiptDraftRequest = z.infer<typeof createManualReceiptDraftRequestSchema>;
 

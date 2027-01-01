@@ -397,17 +397,20 @@ test("Worker API exposes the normal authenticated session and pantry routes", as
 
   const unauthenticated = await app.fetch(new Request("https://worker.example/pantry"));
   assert.equal(unauthenticated.status, 401);
+  assert.equal(unauthenticated.headers.get("cache-control"), "no-store");
 
   const session = await app.fetch(new Request("https://worker.example/session", {
     headers: { authorization },
   }));
   assert.equal(session.status, 200);
+  assert.equal(session.headers.get("cache-control"), "no-store");
   assert.deepEqual(await session.json(), { ...access, expiresAt });
 
   const pantry = await app.fetch(new Request("https://worker.example/pantry", {
     headers: { authorization },
   }));
   assert.equal(pantry.status, 200);
+  assert.equal(pantry.headers.get("cache-control"), "no-store");
   assert.deepEqual(await pantry.json(), { pantry: [] });
 });
 

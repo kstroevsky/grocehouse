@@ -1,6 +1,6 @@
 # Groceries app — complete feature/status matrix
 
-**Pilot status · 27 December 2026.** See the [27 December roadmap audit](roadmap-audit-2026-12-27.md) for the current implementation and release gates. V6 restores reviewed stocktake finds and proposal bindings in local tests. V2–V5 omit them. Keep the source and paired recovery set until household transfer is verified on the target installation.
+**Pilot status · 29 December 2026.** Use V7 for new household exports and upgrade the receiving API first. V7 records former members. V6 and V7 preserve reviewed stocktake finds and proposal bindings that V2–V5 omit. Keep the source installation and paired database and media backup until the destination is verified. See the [local verification and remaining pilot checks](roadmap-audit-2026-12-27.md#v7-local-verification).
 
 Date: 2026-11-16
 

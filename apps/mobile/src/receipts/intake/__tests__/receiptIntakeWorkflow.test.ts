@@ -245,6 +245,31 @@ test("a missing server draft reuses the saved upload without another JPEG conver
   assert.equal(h.runtime.currentSession()?.id, "session-new");
 });
 
+for (const missing of ["JPEG", "HEIC"] as const) {
+  test(`missing server review and missing ${missing} preserve the surviving file through replacement`, async () => {
+    const h = harness();
+    const jpeg = "file:///receipt-sources/receipt-pair.heic-" + "c".repeat(64) + ".jpg";
+    const original = jpeg + ".heic";
+    const old = { ...receiptSession("session-old", jpeg), status: "review" as const, server_draft_id: "lost" };
+    h.setCurrentSession(old);
+    h.runtime.receiptSourceAvailable = uri => uri === (missing === "JPEG" ? original : jpeg);
+    const workflow = createReceiptIntakeWorkflow(h.runtime);
+    await workflow.recoverMissingDraft(old);
+    assert.deepEqual(h.calls.normalizedReceiptSources, []);
+    assert.deepEqual(h.calls.retainedReceiptSources, []);
+    const next = h.runtime.currentSession()!;
+    assert.notEqual(next.source_uri, jpeg);
+    assert.notEqual(next.source_uri, original);
+    assert.equal(next.status, "selected");
+    await assert.rejects(workflow.analyzeReceipt(), /Restore/);
+    await assert.rejects(workflow.checkManualRecovery(), /Restore/);
+    assert.deepEqual(h.calls.enqueued, []);
+    await workflow.restoreReceiptSource({ uri: "picker://replacement", fileName: "replacement.jpg" });
+    assert.equal(h.runtime.currentSession()?.source_uri, "file://retained/receipt.jpg");
+    assert.deepEqual(h.calls.releasedReceiptSources, []);
+  });
+}
+
 test("recovery rolls back only the new copy if a replacement session cannot be saved", async () => {
   const h = harness();
   const old = h.runtime.currentSession()!;
@@ -767,6 +792,17 @@ test("receipt analysis completion keeps durable state but does not reopen review
   assert.deepEqual(h.calls.screens, []);
 });
 
+test("a missing paired original stops new OCR before any command is queued", async () => {
+  const h = harness();
+  const uri = "file:///receipt-sources/receipt-pair.heic-" + "c".repeat(64) + ".jpg";
+  h.setCurrentSession(receiptSession("session-a", uri, "receipt.jpg"));
+  h.runtime.receiptSourceAvailable = path => path === uri;
+  h.runtime.recognizeReceiptImage = async () => assert.fail("must not recognize an incomplete pair");
+  h.runtime.digestReceiptSource = () => assert.fail("must not hash an incomplete pair");
+  await assert.rejects(createReceiptIntakeWorkflow(h.runtime).analyzeReceipt("2026-11-22"), /missing HEIC original/);
+  assert.deepEqual(h.calls.enqueued, []);
+});
+
 test("Android receipt analysis persists native evidence before replaying the immutable outbox operation", async () => {
   const h = harness();
   const order: string[] = [];
@@ -1033,6 +1069,51 @@ function savedRecovery(native: NativeReceiptOcrResult) {
   h.setOperation(queued);
   return { h, workflow, saved, intake, source, payload, queued };
 }
+
+test("completed Android recovery checks the queued evidence before fetching or clearing a draft", async () => {
+  const { h, workflow, intake, source, payload, queued } = savedRecovery(nativeReceiptResult());
+  const completed = { ...intake, state: "completed" as const, draftId: "accepted" };
+  h.runtime.fetchDraft = async () => assert.fail("must not fetch an unverified draft");
+  for (const patch of [
+    { nativeFingerprint: undefined },
+    { nativeFingerprint: "b".repeat(64) },
+    { source: { ...source, sha256: "c".repeat(64) } },
+    { source: { ...source, sizeBytes: 124 } },
+    { source: { ...source, contentType: "image/png" as const } },
+  ]) {
+    h.runtime.fetchIntakeStatus = async () => ({ ...completed, ...patch });
+    await assert.rejects(workflow.checkManualRecovery(), /queued Android receipt/);
+  }
+  h.runtime.fetchIntakeStatus = async () => completed;
+  h.runtime.matchesAcceptedReceiptSource = () => false;
+  await assert.rejects(workflow.checkManualRecovery(), /retained image differs/);
+  h.runtime.matchesAcceptedReceiptSource = () => true;
+  for (const row of [
+    { ...queued, kind: "receipt_draft_create" },
+    { ...queued, payload_json: "{" },
+    { ...queued, payload_json: canonicalPayloadJson({ ...payload, uri: "file://unrelated.jpg" }) },
+  ]) {
+    h.setOperation(row);
+    await assert.rejects(workflow.checkManualRecovery(), /queued Android receipt/);
+  }
+  assert.deepEqual(h.calls.reconciledDrafts, []);
+  assert.deepEqual(h.calls.releasedReceiptSources, []);
+  assert.deepEqual(h.calls.enqueued, []);
+});
+
+test("matching completed Android recovery reopens the server draft without a local image", async () => {
+  const { h, workflow, intake } = savedRecovery(nativeReceiptResult());
+  h.runtime.fetchIntakeStatus = async () => ({ ...intake, state: "completed", draftId: "accepted" });
+  h.runtime.receiptSourceAvailable = () => false;
+  h.runtime.matchesAcceptedReceiptSource = () => assert.fail("no local bytes to compare");
+  h.runtime.fetchDraft = async id => reviewDraft(id);
+  assert.equal(await workflow.checkManualRecovery(), null);
+  assert.deepEqual(h.calls.reconciledDrafts, [
+    { sessionId: "session-a", operationId: "receipt-draft:session-a", draftId: "accepted" },
+  ]);
+  assert.deepEqual(h.calls.screens, ["review"]);
+  assert.deepEqual(h.calls.enqueued, []);
+});
 
 test("tax-tagged recovery keeps the currency warning and exposes no numeric purchase fields", async () => {
   const native = nativeReceiptResult();

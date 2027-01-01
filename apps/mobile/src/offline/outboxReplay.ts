@@ -194,16 +194,33 @@ export function createMobileReplayTransport(
         throw new Error("Manual purchase saved on server; review could not be loaded", { cause: reason });
       }
     },
-    recoverFailedReceiptIntake: async (intakeId, args) => {
+    recoverFailedReceiptIntake: async ({ sessionId, uri, nativeSubmission, evidence }, operationId) => {
+      const originalDigest = receiptOriginalDigest(uri);
+      async function readIntake() {
+        const intake = await (overrides.fetchReceiptIntakeStatus ?? fetchReceiptIntakeStatus)(sessionId);
+        if (intake.intakeId !== sessionId) throw new Error("Recovered receipt intake identity changed");
+        if (intake.originalSha256 !== originalDigest || (nativeSubmission && !matchesNativeIntake(nativeSubmission, intake))) {
+          throw new InvalidOutboxOperationError("Accepted receipt differs from queued recovery evidence");
+        }
+        return intake;
+      }
+
+      // A retry or transferred command can arrive after another device completed the intake.
+      const prior = nativeSubmission || originalDigest ? await readIntake() : undefined;
       let draftId: string;
-      try {
-        draftId = (await (overrides.recoverFailedReceiptIntake ?? recoverFailedReceiptIntake)(intakeId, args)).id;
-      } catch (reason) {
-        if (!(reason instanceof ApiRequestError) || reason.status !== 409) throw reason;
-        // Another extraction or recovery may have won the intake row lock.
-        const intake = await (overrides.fetchReceiptIntakeStatus ?? fetchReceiptIntakeStatus)(intakeId);
-        if (intake.intakeId !== intakeId || intake.state !== "completed" || !intake.draftId) throw reason;
-        draftId = intake.draftId;
+      if (prior && prior.state !== "failed") {
+        if (prior.state !== "completed" || !prior.draftId) throw new ReceiptIntakePendingError(prior);
+        draftId = prior.draftId;
+      } else {
+        try {
+          const recover = overrides.recoverFailedReceiptIntake ?? recoverFailedReceiptIntake;
+          draftId = (await recover(sessionId, { ...evidence, operationId })).id;
+        } catch (reason) {
+          if (!(reason instanceof ApiRequestError) || reason.status !== 409) throw reason;
+          const winner = await readIntake();
+          if (winner.state !== "completed" || !winner.draftId) throw reason;
+          draftId = winner.draftId;
+        }
       }
       const draft = await (overrides.fetchDraft ?? fetchDraft)(draftId);
       if (draft.id !== draftId) throw new Error("Recovered receipt review identity changed");

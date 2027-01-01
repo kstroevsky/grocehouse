@@ -1,4 +1,4 @@
-import { nativeReceiptCommandSchema, receiptOriginalDigest } from "@groceries/contracts";
+import { manualReceiptRecoveryCommandSchema, nativeReceiptCommandSchema, receiptOriginalDigest } from "@groceries/contracts";
 import { Directory, File, Paths } from "expo-file-system";
 import { NativeModules } from "react-native";
 import {
@@ -292,12 +292,15 @@ function writePendingMediaObject(
 
   const sha256 = digest.hex();
   if (originalDigest && originalDigest !== sha256) throw new Error("The HEIC original changed before export");
-  if (!originalDigest && kind === "receipt_native_create") verifyNativeMedia(payload, sha256, sizeBytes);
+  if (!originalDigest) verifyNativeMedia(kind, payload, sha256, sizeBytes);
   write(`",${JSON.stringify({ sha256, sizeBytes }).slice(1)}`);
 }
 
-function verifyNativeMedia(payload: unknown, sha256: string, sizeBytes: number): void {
-  const { nativeSubmission } = nativeReceiptCommandSchema.parse(payload);
+function verifyNativeMedia(kind: HouseholdTransferPendingMediaKind, payload: unknown, sha256: string, sizeBytes: number): void {
+  if (kind !== "receipt_native_create" && kind !== "receipt_manual_intake_recover") return;
+  const { nativeSubmission } = kind === "receipt_native_create"
+    ? nativeReceiptCommandSchema.parse(payload) : manualReceiptRecoveryCommandSchema.parse(payload);
+  if (!nativeSubmission) return;
   if (nativeSubmission.imageSha256 !== sha256 || nativeSubmission.imageSizeBytes !== sizeBytes) {
     throw new Error("Transferred image does not match native receipt evidence");
   }
@@ -556,7 +559,7 @@ function materializePendingMedia(
         throw new Error(`Transferred pending media for ${operation.operationId} has an invalid size`);
       }
       const { payload, originalName } = pendingMediaPayload(operation);
-      if (operation.kind === "receipt_native_create") verifyNativeMedia(payload, object.sha256, object.sizeBytes);
+      verifyNativeMedia(object.kind, payload, object.sha256, object.sizeBytes);
       const digest = operation.kind !== "receipt_recovery_photo_upload" && receiptOriginalDigest(String(payload.uri));
       const original = digest ? byOperationId.get(`original:${operation.operationId}`) : undefined;
       if (digest && (!original || original.sha256 !== digest || original.kind !== operation.kind)) {

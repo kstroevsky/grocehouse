@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { createNativeReceiptSubmission, nativeReceiptFingerprint } from "../../receipts/intake/createNativeReceiptSubmission";
 import { ApiRequestError } from "../../api/request";
+import type { ReceiptIntakeStatus } from "../../api/receipts";
 import {
   dispatchOutboxOperation,
   InvalidOutboxOperationError,
@@ -194,8 +195,7 @@ test("mobile replay maps printed-total edits to the guarded receipt API", async 
   }
 });
 
-test("native replay checks the accepted file identity before loading its review", async () => {
-  const sessionId = "session-native-replay";
+function nativeReplayFixture(sessionId: string) {
   const submission = createNativeReceiptSubmission({
     intakeId: sessionId, purchaseDay: "2026-11-22",
     sourceContentType: "image/png", sourceSizeBytes: 123, sourceSha256: "a".repeat(64),
@@ -209,6 +209,12 @@ test("native replay checks the accepted file identity before loading its review"
   const source = { originalName: "receipt.png", sha256: submission.imageSha256, sizeBytes: 123, contentType: "image/png" };
   const intake = { intakeId: sessionId, state: "completed" as const, draftId: "draft-id",
     nativeFingerprint: nativeReceiptFingerprint(submission), source };
+  return { submission, source, intake };
+}
+
+test("native replay checks the accepted file identity before loading its review", async () => {
+  const sessionId = "session-native-replay";
+  const { submission, source, intake } = nativeReplayFixture(sessionId);
   let reads = 0;
   const transport = createMobileReplayTransport({
     fetchReceiptIntakeStatus: async () => intake,
@@ -879,6 +885,71 @@ test("manual purchase replay reloads authoritative review and retains identity i
   assert.deepEqual(calls, [operationId, initial.id, operationId, initial.id]);
 });
 
+
+test("manual recovery verifies saved Android and HEIC evidence before writing or reopening a completed intake", async () => {
+  const sessionId = "session-native-recovery";
+  const { submission, intake } = nativeReplayFixture(sessionId);
+  const originalSha256 = "b".repeat(64);
+  const operationId = `receipt-manual-recovery:${sessionId}`;
+  const evidence = { storeName: "Market", purchasedAt: "2026-12-02T10:00:00.000Z", printedTotalMinor: 199,
+    lines: [{ label: "Apple", quantity: { value: 1, unit: "piece" }, paidMinor: 199 }] };
+  const serialized = serializeOutboxPayload({
+    sessionId, originalName: "receipt.png", nativeSubmission: submission, evidence,
+    uri: `file:///receipt-sources/receipt-pair.heic-${originalSha256}.jpg`,
+  });
+  const queued = { ...row(operationId), attempts: 1, kind: "receipt_manual_intake_recover",
+    payload_json: serialized.payloadJson, payload_hash: serialized.payloadHash };
+  const completed = { ...intake, originalSha256 };
+  const failed = { ...completed, state: "failed" as const, draftId: undefined };
+  let status: ReceiptIntakeStatus = completed;
+  const calls: string[] = [];
+  let winner = completed;
+  const transport = createMobileReplayTransport({
+    fetchReceiptIntakeStatus: async () => { calls.push("status"); return status; },
+    recoverFailedReceiptIntake: async (id, body) => {
+      calls.push("write");
+      assert.equal(id, sessionId);
+      assert.deepEqual(body, { ...evidence, operationId });
+      status = winner;
+      throw new ApiRequestError("completed elsewhere", 409);
+    },
+    fetchDraft: async id => {
+      calls.push("draft");
+      assert.equal(id, intake.draftId);
+      return { id } as Awaited<ReturnType<typeof import("../../api").fetchDraft>>;
+    },
+  });
+  const retry = () => dispatchOutboxOperation(queued, transport);
+  for (const patch of [{ nativeFingerprint: undefined }, { originalSha256: undefined },
+    { source: { ...intake.source, sizeBytes: 124 } }]) {
+    status = { ...failed, ...patch };
+    await assert.rejects(retry(), InvalidOutboxOperationError);
+    assert.deepEqual(calls.splice(0), ["status"]);
+  }
+  const { runtime, events } = makeRuntime([queued]);
+  runtime.dispatch = item => dispatchOutboxOperation(item, transport);
+  const replay = createOutboxReplayCoordinator(runtime);
+  status = { ...failed, state: "processing" };
+  await replay.replayQueuedOperations();
+  assert.ok(events.some(event => event.startsWith("pending:")));
+  status = { ...completed, nativeFingerprint: "d".repeat(64) };
+  await replay.replayQueuedOperations();
+  assert.ok(events.some(event => event.startsWith("failed:")));
+  assert.ok(!events.some(event => event.startsWith("apply:") || event.startsWith("clear:")));
+  assert.deepEqual(calls.splice(0), ["status", "status"]);
+
+  status = completed;
+  await retry();
+  assert.deepEqual(calls.splice(0), ["status", "draft"]);
+  status = failed;
+  winner = { ...completed, nativeFingerprint: "c".repeat(64) };
+  await assert.rejects(retry(), InvalidOutboxOperationError);
+  assert.deepEqual(calls.splice(0), ["status", "write", "status"]);
+  status = failed;
+  winner = completed;
+  await retry();
+  assert.deepEqual(calls, ["status", "write", "status", "draft"]);
+});
 
 test("manual receipt recovery keeps the command through lost responses and reconciles the authoritative completed review", async () => {
   const sessionId = "recovery-session-1";

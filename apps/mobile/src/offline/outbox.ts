@@ -1,5 +1,6 @@
 import {
   createManualReceiptDraftRequestSchema,
+  manualReceiptRecoveryCommandSchema,
   parsePreparationCommand,
   parseShoppingCommand,
   type ReviewedReceiptRole,
@@ -22,7 +23,7 @@ import {
   printedLabelCommandSchema,
   type PrintedLabelCommand,
 } from "@groceries/contracts";
-import { manualReceiptOperationId, manualReceiptRecoveryOperationId, isManualReceiptSource } from "../localDb/receiptSessionSource";
+import { manualReceiptOperationId, manualReceiptRecoveryOperationId } from "../localDb/receiptSessionSource";
 import type { StocktakeSession } from "@groceries/domain";
 
 export type OutboxState = "pending" | "sending" | "failed";
@@ -87,20 +88,11 @@ export interface ManualReceiptRecoveryPayload extends ReceiptDraftCreatePayload 
 }
 
 export function manualReceiptRecoveryPayload(payload: unknown, operationId: string): ManualReceiptRecoveryPayload {
-  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+  const parsed = manualReceiptRecoveryCommandSchema.safeParse(payload);
+  if (!parsed.success || operationId !== manualReceiptRecoveryOperationId(parsed.data.sessionId) || operationId.length > 200) {
     throw new InvalidOutboxOperationError(`Outbox operation ${operationId} has invalid manual recovery data`);
   }
-  const record = payload as Record<string, unknown>;
-  const sessionId = requiredString(record, "sessionId", operationId);
-  const uri = requiredString(record, "uri", operationId);
-  const originalName = requiredString(record, "originalName", operationId);
-  const parsed = createManualReceiptDraftRequestSchema.omit({ operationId: true }).safeParse(record.evidence);
-  if (operationId !== manualReceiptRecoveryOperationId(sessionId) || operationId.length > 200
-    || isManualReceiptSource(uri) || !parsed.success
-    || Object.keys(record).some(key => !["sessionId", "uri", "originalName", "evidence"].includes(key))) {
-    throw new InvalidOutboxOperationError(`Outbox operation ${operationId} has invalid manual recovery data`);
-  }
-  return { sessionId, uri, originalName, evidence: parsed.data };
+  return parsed.data;
 }
 
 export interface StockActionPayload extends StockActionEvidence {
@@ -319,7 +311,7 @@ export interface ReplayTransport {
     args: ReceiptDraftCreatePayload & { operationId: string; eventAt: string; attempts: number },
   ): Promise<unknown>;
   createManualReceiptDraft(args: CreateManualReceiptDraftRequest): Promise<unknown>;
-  recoverFailedReceiptIntake(intakeId: string, args: CreateManualReceiptDraftRequest): Promise<unknown>;
+  recoverFailedReceiptIntake(command: ManualReceiptRecoveryPayload, operationId: string): Promise<unknown>;
   resolveDuplicateReview(args: ReceiptDuplicateReviewPayload & { operationId: string; eventAt: string }): Promise<unknown>;
   verifyReceiptPrices(args: ReceiptPriceCheckCommand & { operationId: string; eventAt: string }): Promise<unknown>;
   updateDraftLineAmount(args: ReceiptLineAmountPayload & { operationId: string; eventAt: string }): Promise<unknown>;
@@ -529,7 +521,7 @@ export async function dispatchOutboxOperation(
   }
   if (row.kind === "receipt_manual_intake_recover") {
     const command = manualReceiptRecoveryPayload(payload, row.operation_id);
-    const result = await transport.recoverFailedReceiptIntake(command.sessionId, { ...command.evidence, operationId: row.operation_id });
+    const result = await transport.recoverFailedReceiptIntake(command, row.operation_id);
     return { kind: "receipt_manual_intake_recover", result, payload: command };
   }
   if (row.kind === "receipt_draft_create" || row.kind === "receipt_native_create") {
