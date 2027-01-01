@@ -762,6 +762,17 @@ test("invalid durable commands mark the row failed", async () => {
   ]);
 });
 
+test("retrying one purchase clears its telemetry but counts only the purchase as recovered", async () => {
+  const { events, runtime } = makeRuntime([
+    { ...row("purchase"), kind: "receipt_manual_draft_create" },
+    { ...row("retry"), kind: "receipt_retry_action" },
+    { ...row("press"), kind: "receipt_review_control_press" },
+  ]);
+  const result = await createOutboxReplayCoordinator(runtime).replayQueuedOperations();
+  assert.deepEqual(events.filter(event => event.startsWith("clear:")), ["clear:purchase", "clear:retry", "clear:press"]);
+  assert.deepEqual(result, { succeeded: 1, failed: 0 });
+});
+
 test("queue replay stops after the first failed row", async () => {
   const { events, runtime } = makeRuntime([row("one"), row("two"), row("three")]);
   runtime.dispatch = async (queued) => {
@@ -820,6 +831,27 @@ test("bulk replay requests scheduled gating while targeted replay can bypass it"
   const targeted = await coordinator.replayThroughOperation(queued.operation_id);
   assert.equal(targeted?.kind, "receipt_draft_create");
   assert.deepEqual(includeScheduledRequests, [false, true]);
+});
+
+test("explicit queue retry includes scheduled work once and keeps automatic backoff after another failure", async () => {
+  const { runtime, events } = makeRuntime([]);
+  const scheduled = row("scheduled");
+  const later = row("later");
+  const reads: boolean[] = [];
+  runtime.pendingRows = async options => {
+    reads.push(Boolean(options?.includeScheduled));
+    return options?.includeScheduled ? [scheduled, later] : [];
+  };
+  runtime.dispatch = async item => {
+    events.push("dispatch:" + item.operation_id);
+    throw new Error("offline");
+  };
+  const coordinator = createOutboxReplayCoordinator(runtime);
+  assert.deepEqual(await coordinator.replayQueuedOperations(), { succeeded: 0, failed: 0 });
+  assert.deepEqual(await coordinator.replayQueuedOperations("retry"), { succeeded: 0, failed: 1 });
+  assert.deepEqual(await coordinator.replayQueuedOperations(), { succeeded: 0, failed: 0 });
+  assert.deepEqual(reads, [false, true, false]);
+  assert.deepEqual(events.filter(event => event.startsWith("dispatch:")), ["dispatch:scheduled"]);
 });
 
 test("replay through target returns null when an earlier row fails", async () => {

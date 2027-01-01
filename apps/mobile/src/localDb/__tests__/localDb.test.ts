@@ -181,7 +181,7 @@ async function openMigratedDatabase(filename = ":memory:"): Promise<TestDatabase
 test("database facade reports the persisted schema version", async () => {
   const testDatabase = await openMigratedDatabase();
   try {
-    assert.equal(await schemaVersion(testDatabase.database), "8");
+    assert.equal(await schemaVersion(testDatabase.database), "9");
   } finally {
     testDatabase.close();
   }
@@ -272,6 +272,75 @@ test("household transfer import attempt survives restart and stays scoped to the
     reopened?.close();
     path.cleanup();
   }
+});
+
+test("colons in household and member IDs cannot alias transfers, active receipts or sync revisions", async () => {
+  const path = temporaryDatabasePath();
+  const first = { householdId: "home:a", memberId: "sam" };
+  const second = { householdId: "home", memberId: "a:sam" };
+  const attempt = { fileUri: "file:///private/first.json", sizeBytes: 123, sha256: "a".repeat(64), sessionId: null };
+  let h = await openMigratedDatabase(path.filename);
+  try {
+    await saveHouseholdTransferImportAttempt(h.database, first, attempt);
+    await saveHouseholdTransferExportAttempt(h.database, first, attempt);
+    const receipt = await createReceiptSession(h.database, first, { uri: "file:///first.jpg", name: "first.jpg" });
+    await replacePantryCacheFromSync(h.database, first, [apple], "pantry-first");
+    await replaceHouseholdSnapshotFromSync(h.database, first, [apple], householdSnapshot, "snapshot-first");
+    h.close();
+    h = await openMigratedDatabase(path.filename);
+    const db = h.database;
+    assert.equal(await readHouseholdTransferImportAttempt(db, second), null);
+    assert.equal(await readHouseholdTransferExportAttempt(db, second), null);
+    assert.equal(await householdSnapshotRevision(db, second), undefined);
+    assert.equal(await householdSyncRevision(db, second), undefined);
+    await clearHouseholdTransferImportAttempt(db, second);
+    await saveHouseholdTransferExportAttempt(db, second, null);
+    await createReceiptSession(db, second, { uri: "file:///second.jpg", name: "second.jpg" });
+    await replacePantryCacheFromSync(db, second, [], "pantry-second");
+    assert.deepEqual(await readHouseholdTransferImportAttempt(db, first), attempt);
+    assert.deepEqual(await readHouseholdTransferExportAttempt(db, first), attempt);
+    assert.equal((await activeReceiptSession(db, first))?.id, receipt.id);
+    assert.equal(await householdSnapshotRevision(db, first), "snapshot-first");
+    assert.equal(await householdSyncRevision(db, first), "pantry-first");
+  } finally { h.close(); path.cleanup(); }
+});
+
+test("v9 migrates only provable receipt ownership and never assigns an ambiguous transfer", async () => {
+  const h = await openMigratedDatabase();
+  const db = h.database;
+  try {
+    const first = { householdId: "home:a", memberId: "sam" };
+    const second = { householdId: "home", memberId: "a:sam" };
+    const attempt = { fileUri: "file:///private/old.json", sizeBytes: 123, sha256: "a".repeat(64), sessionId: null };
+    await saveHouseholdTransferImportAttempt(db, householdA, attempt);
+    const old = JSON.stringify({ version: 1, ...attempt });
+    await db.execAsync(`
+      UPDATE local_meta SET value='8' WHERE key='schema_version';
+      INSERT INTO receipt_sessions(household_id,member_id,id,source_uri,source_name,status,updated_at)
+      VALUES ('home:a','sam','saved','file:///saved.jpg','saved.jpg','selected','2026-12-01'),
+             ('home','a:sam','other','file:///other.jpg','other.jpg','selected','2026-12-01'),
+             ('home:b','sam','same','file:///left.jpg','left.jpg','selected','2026-12-01'),
+             ('home','b:sam','same','file:///right.jpg','right.jpg','selected','2026-12-01');
+      INSERT INTO local_meta(key,value) VALUES ('active_receipt_session:home:a:sam','saved'),
+        ('active_receipt_session:home:b:sam','same');
+    `);
+    const key = "household_transfer_import_attempt:home:a:sam";
+    await db.runAsync("INSERT INTO local_meta(key,value) VALUES(?,?)", key, old);
+    h.failNextRunContaining("INSERT OR REPLACE INTO local_meta");
+    await assert.rejects(migrateLocalDatabase(db), /Injected SQLite failure/);
+    assert.equal(await schemaVersion(db), "8");
+    assert.equal(await activeReceiptSession(db, first), null);
+    await migrateLocalDatabase(db);
+    assert.equal(await schemaVersion(db), "9");
+    assert.equal((await activeReceiptSession(db, first))?.id, "saved");
+    assert.equal(await activeReceiptSession(db, second), null);
+    assert.equal(await activeReceiptSession(db, { ...first, householdId: "home:b" }), null);
+    assert.equal(await activeReceiptSession(db, { ...second, memberId: "b:sam" }), null);
+    assert.equal(await readHouseholdTransferImportAttempt(db, first), null);
+    assert.equal(await readHouseholdTransferImportAttempt(db, second), null);
+    assert.equal((await db.getFirstAsync<{ value: string }>("SELECT value FROM local_meta WHERE key=?", key))?.value, old);
+    assert.deepEqual(await readHouseholdTransferImportAttempt(db, householdA), attempt);
+  } finally { h.close(); }
 });
 
 function temporaryDatabasePath(): { filename: string; cleanup(): void } {

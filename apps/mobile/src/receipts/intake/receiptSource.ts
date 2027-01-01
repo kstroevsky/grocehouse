@@ -186,7 +186,7 @@ export function retainReceiptSource(source: { uri: string; name: string; origina
 
 export function materializeTransferredReceiptSource(source: {
   original?: { uri: string; sha256: string; sizeBytes: number };
-  operationId: string;
+  fileId: string;
   sha256: string;
   originalName: string;
   sizeBytes: number;
@@ -195,7 +195,7 @@ export function materializeTransferredReceiptSource(source: {
   const directory = receiptSourceDirectory();
   directory.create({ idempotent: true, intermediates: true });
   const suffix = source.original ? `.heic-${source.original.sha256}.jpg` : safeExtension(source.originalName, "");
-  const retained = new File(directory, `transfer-${encodeURIComponent(source.operationId)}-${source.sha256}${suffix}`);
+  const retained = new File(directory, `transfer-${encodeURIComponent(source.fileId)}-${source.sha256}${suffix}`);
   const original = source.original;
   const companion = original && new File(retained.uri + ".heic");
   const existing = retainedFileMatchesDigest(retained, source.sha256, source.sizeBytes);
@@ -227,14 +227,14 @@ export function materializeTransferredReceiptSource(source: {
 }
 
 export function findTransferredReceiptSource(source: {
-  operationId: string;
+  fileId: string;
   sha256: string;
   originalName: string;
   sizeBytes: number;
 }): { uri: string; name: string } | null {
   const retained = new File(
     receiptSourceDirectory(),
-    `transfer-${encodeURIComponent(source.operationId)}-${source.sha256}${safeExtension(source.originalName, "")}`,
+    `transfer-${encodeURIComponent(source.fileId)}-${source.sha256}${safeExtension(source.originalName, "")}`,
   );
   return retainedFileMatchesDigest(retained, source.sha256, source.sizeBytes)
     ? { uri: retained.uri, name: source.originalName }

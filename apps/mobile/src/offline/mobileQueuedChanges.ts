@@ -20,7 +20,7 @@ export interface MobileQueuedChangesData {
 
 export interface MobileQueuedChangesState {
   runBusy(work: () => Promise<void>): Promise<boolean>;
-  replayQueuedOperations(): Promise<{ succeeded: number; failed: number }>;
+  replayQueuedOperations(mode?: "retry"): Promise<{ succeeded: number; failed: number }>;
   refreshLocal(): Promise<void>;
   refreshRemote(mode?: "current"): Promise<void>;
   refreshHouseholdPantry(mode?: "current"): Promise<void>;

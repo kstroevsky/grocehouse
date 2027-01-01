@@ -30,7 +30,7 @@ export function ReceiptIntakeScreen(props: {
   showLocalOcrQa?: boolean;
   onPreviewLocalOcr?: (uri: string) => Promise<NativeReceiptOcrResult>;
   onCheckLocalLabel?: (uri: string, region: number[]) => Promise<string | null>;
-  requiresPurchaseDate?: boolean;
+  nativeReceiptSubmissionEnabled?: boolean;
 }) {
   const [manualOpen, setManualOpen] = useState(false);
   const [recovery, setRecovery] = useState<(ManualRecoveryCheck & { identity: string }) | null>(null);
@@ -129,8 +129,13 @@ export function ReceiptIntakeScreen(props: {
               </>
             ) : null}
             <Text style={styles.subtitle}>{props.session.source_name}</Text>
-            <Text style={styles.note}>Local receipt OCR with explicit review before purchase confirmation</Text>
-            {props.requiresPurchaseDate ? (
+            <Text style={styles.note}>
+              {props.nativeReceiptSubmissionEnabled
+                ? "For new receipts, this phone reads the text and sends it with the image to your household server."
+                : "For new receipts, the app sends the image to your household server for analysis."}
+              {" "}Review the details before confirming the purchase.
+            </Text>
+            {props.nativeReceiptSubmissionEnabled ? (
               <View style={styles.card}>
                 <Text style={styles.label}>Purchase date</Text>
                 <Text style={styles.note}>Suggested from when this image was added. Check the printed receipt date and edit if needed.</Text>

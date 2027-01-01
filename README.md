@@ -22,6 +22,8 @@ corepack enable pnpm
 pnpm install --frozen-lockfile
 ```
 
+pnpm applies a [small Android patch](patches/expo-modules-core@3.0.30.patch) to Expo Modules Core 3.0.30. It synchronizes shared-object lookups during concurrent SQLite work. Rebuild the native app after installation. When upgrading Expo, check for [Expo PR 50939](https://github.com/expo/expo/pull/50939) or an equivalent fix and remove the patch once the installed version includes it. See the [verification results](docs/product-planning/roadmap-audit-2026-12-27.md#android-sqlite-statement-lifetime).
+
 ## Verification
 
 Run the ordinary checks with the workspace toolchain.
@@ -89,6 +91,8 @@ Tracked native sources currently cover Android. The mobile package exposes both 
 | `EXPO_PUBLIC_GROCERIES_AUTHENTICATED_SESSIONS` | Mobile | Set to `true` to require an authenticated household session before mounting household state. This is only a mode flag and must never contain a credential. |
 | `EXPO_PUBLIC_GROCERIES_HOUSEHOLD_ID` | Mobile | Legacy development household identifier used only when authenticated sessions are disabled. Configure it together with the member identifier. |
 | `EXPO_PUBLIC_GROCERIES_MEMBER_ID` | Mobile | Legacy development member identifier used only when authenticated sessions are disabled. Configure it together with the household identifier. |
+
+Android release bundles track `EXPO_PUBLIC_*` environment settings, Expo environment switches, `NODE_ENV` and app-local dotenv files as Gradle inputs. Changing the OCR flag should rerun `:app:createBundleReleaseJsAndAssets` on an incremental build. See the [verified flag switch](docs/product-planning/roadmap-audit-2026-12-27.md#android-transfer-with-saved-ml-kit-observations).
 
 The API can issue and revoke bounded household sessions and derives the household/member identity from the bearer token. With authenticated sessions enabled, the mobile app accepts a one-time invitation or operator-issued session token through the connect screen, validates it through `GET /session`, stores the token and derived identity with `expo-secure-store`, and sends only `Authorization: Bearer ...` on protected requests. Do not put bearer tokens in any `EXPO_PUBLIC_*` variable or plaintext mobile storage. The household/member environment identifiers remain a development fallback when authenticated sessions are disabled.
 
@@ -174,7 +178,9 @@ After the primary queue retries are exhausted, Cloudflare routes the message to 
 
 ## Offline state and compatibility
 
-The mobile SQLite schema is currently version `6`. Durable outbox rows are scoped to household/member identity and survive restart for replay. Receipt sessions and local household/cache projections use the same local database ownership boundary.
+The mobile SQLite schema is currently version `9`. Durable outbox rows are scoped to household/member identity and survive restart for replay. Receipt sessions and local household/cache projections use the same local database ownership boundary.
+
+Before upgrading a pre-beta installation, finish interrupted household transfers and keep the original archive. If either ID contains a colon, older transfer records cannot prove who owns them. Version 9 preserves the files but does not automatically resume those transfers. Select the original archive again for import or start a fresh export. See [local transfer ownership](docs/API_AND_SYNC.md#local-transfer-ownership).
 
 Receipt and recovery images selected on mobile are copied into app document storage before their durable outbox/session reference is created. Those local copies are transport staging files. Successful replay releases them only after the durable outbox row is cleared, and explicit discard removes the durable row before local cleanup. They are not part of the server backup set.
 

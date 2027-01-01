@@ -466,7 +466,7 @@ export interface OutboxReplayDrainResult {
 export interface OutboxReplayCoordination {
   activeReplay: Promise<OutboxReplayDrainResult> | null;
   requestVersion: number;
-  bulkRequested: boolean;
+  bulkRequested: false | "automatic" | "retry";
   targetOperationIds: Set<string>;
   dispatchedByOperation: Map<string, ReplayDispatchResult>;
   targetWaiters: Map<
@@ -560,7 +560,7 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
         while (true) {
           const requestVersion = coordination.requestVersion;
           const pendingRows = await runtime.pendingRows({
-            includeScheduled: coordination.targetOperationIds.size > 0,
+            includeScheduled: coordination.bulkRequested === "retry" || coordination.targetOperationIds.size > 0,
           });
           const rows = coordination.bulkRequested
             ? pendingRows
@@ -569,11 +569,12 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
             ), 0));
           const result = await replayOutboxRowsInOrder(rows, async (row) => {
             const dispatched = await sendQueuedOperation(row);
+            // Retry and review telemetry still replay in order but do not represent household changes.
+            if (row.kind !== "receipt_retry_action" && row.kind !== "receipt_review_control_press") succeeded++;
             coordination.dispatchedByOperation.set(row.operation_id, dispatched);
             coordination.targetOperationIds.delete(row.operation_id);
             resolveTargetWaiters(row.operation_id, dispatched);
           });
-          succeeded += result.succeeded;
           if (result.failed > 0) {
             return { succeeded, failed: result.failed, dispatchedByOperation: coordination.dispatchedByOperation };
           }
@@ -594,9 +595,10 @@ export function createOutboxReplayCoordinator<Row extends OutboxRecord>(
     return replay;
   }
 
-  function replayQueuedOperations(): Promise<{ succeeded: number; failed: number }> {
+  function replayQueuedOperations(mode?: "retry"): Promise<{ succeeded: number; failed: number }> {
     coordination.requestVersion += 1;
-    coordination.bulkRequested = true;
+    // A concurrent background refresh must not downgrade an explicit retry.
+    if (coordination.bulkRequested !== "retry") coordination.bulkRequested = mode ?? "automatic";
     return requestedReplay().then(({ succeeded, failed }) => ({ succeeded, failed }));
   }
 

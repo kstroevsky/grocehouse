@@ -28,8 +28,8 @@ function makeRuntime() {
   const events: string[] = [];
   let unresolved: OutboxRecord[] = [];
   const runtime: QueuedChangesWorkflowRuntime = {
-    replayQueuedOperations: async () => {
-      events.push("replay");
+    replayQueuedOperations: async mode => {
+      events.push(mode === "retry" ? "retry-now" : "replay");
       return { succeeded: 2, failed: 0 };
     },
     refreshLocal: async () => {
@@ -84,7 +84,7 @@ test("retry replays first, refreshes local state, counts durable failures and to
   const result = await createQueuedChangesWorkflow(runtime).retryQueuedChanges();
 
   assert.deepEqual(result, { recovered: 2, failed: 1, pending: 1, refreshed: false });
-  assert.deepEqual(events, ["replay", "refreshLocal", "refreshRemote", "unresolved"]);
+  assert.deepEqual(events, ["retry-now", "refreshLocal", "refreshRemote", "unresolved"]);
 });
 
 test("receipt confirmation failures remain protected from generic discard", async () => {

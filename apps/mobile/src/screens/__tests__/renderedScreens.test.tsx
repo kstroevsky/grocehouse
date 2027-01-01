@@ -4727,7 +4727,7 @@ test("receipt intake submits the explicitly edited Android purchase date", () =>
       onRetryManual={jest.fn()}
       session={receiptSessionForRender()}
       sourceAvailable
-      requiresPurchaseDate
+      nativeReceiptSubmissionEnabled
       busy={false}
       databaseReady
       message={null}
@@ -4740,6 +4740,7 @@ test("receipt intake submits the explicitly edited Android purchase date", () =>
     />,
   );
 
+  expect(screen.getByText(/this phone reads the text and sends it with the image to your household server/i)).toBeTruthy();
   expect(screen.getByText(/Check the printed receipt date/)).toBeTruthy();
   fireEvent.changeText(screen.getByLabelText("Purchase date"), "2026-11-12");
   fireEvent.press(screen.getByRole("button", { name: "Analyze receipt" }));
@@ -4766,6 +4767,8 @@ test("receipt intake keeps the local OCR preview hidden by default", () => {
     />,
   );
 
+  expect(screen.getByText(/sends the image to your household server for analysis/i)).toBeTruthy();
+  expect(screen.queryByText(/Local receipt OCR/i)).toBeNull();
   expect(screen.queryByRole("button", { name: "Preview local OCR (QA)" })).toBeNull();
 });
 
